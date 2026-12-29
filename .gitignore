@@ -1,0 +1,4 @@
+# Le binaire construit par « go build -o portier . »
+/portier
+.env
+*.log
