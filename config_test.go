@@ -48,7 +48,7 @@ func TestConfigRefusee(t *testing.T) {
 		{site(`"vers": "127.0.0.1:http"`), "vers"},
 		{site(`"vers": "127.0.0.1:8080"`), "lui-même"},
 		{site(`"vers": "127.0.0.1:9000", "corps_max_ko": -1`), "corps_max_ko"},
-		{site(`"vers": "127.0.0.1:9000", "simultanees_max": 257`), "simultanees_max"},
+		{site(`"vers": "127.0.0.1:9000", "simultanees_max": 129`), "simultanees_max"},
 		{site(`"vers": "127.0.0.1:9000", "attente_s": 3601`), "attente_s"},
 		{site(`"vers": "127.0.0.1:9000", "silence_s": 86401`), "silence_s"},
 	}

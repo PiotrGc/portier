@@ -39,7 +39,7 @@ Une clé inconnue, un site en double ou une valeur absurde arrête le démarrage
 - **En-têtes de saut** : `Connection` et tout ce qu'il nomme, `Upgrade`, `TE`, `Proxy-*`… s'arrêtent à portier, dans les deux sens.
 - **Destinations** : elles viennent de la configuration, jamais du client. Un hôte inconnu reçoit un 421, sans que le service soit contacté.
 - **Temps et taille bornés** : 32 Ko d'en-têtes, corps limité par site, 256 clients, et un délai à chaque étape, pour le client comme pour le service.
-- **Sites séparés** : un site lent ou plein garde ses propres places, les autres continuent.
+- **Sites séparés** : un site lent ou plein garde ses propres places, les autres continuent. Un client qui part rend sa place aussitôt.
 - **Service menteur** : une connexion neuve par requête. Des octets en trop sont jetés ; un corps trop court se voit chez le client.
 - **Erreurs muettes** : le client voit « 502 Bad Gateway », la cause reste dans le journal.
 - **Écoute locale** : `127.0.0.1` seulement, sans option pour faire autrement.

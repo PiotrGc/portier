@@ -1,7 +1,7 @@
 // Package relais reçoit les clients, choisit le service, et recopie la requête puis la réponse.
 // Utilisé par : main.go. La lecture de HTTP est dans internal/http1, les en-têtes dans entetes.go.
 //
-// Une goroutine par client, plus une par corps de requête : le service peut répondre avant d'avoir tout reçu.
+// Une goroutine par client, plus une par requête : elle envoie le corps, puis guette le départ du client.
 // Chaque attente a une fin (voir delais) : ni un client ni un service muet ne peut garder une place pour toujours.
 package relais
 
@@ -196,27 +196,24 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 	// Le délai de réponse ne commence qu'une fois le corps parti. sync.Once : soit l'envoi se termine et règle ce
 	// délai, soit la réponse est déjà là et plus personne ne doit y toucher, jamais les deux.
 	var delaiReponse sync.Once
-	envoi := make(chan bilan, 1)
-	if req.Corps == 0 {
-		service.SetReadDeadline(time.Now().Add(s.Attente))
-		envoi <- bilan{}
-	} else {
-		service.SetReadDeadline(time.Now().Add(d.corps + s.Attente))
-		if len(attendu) > 0 {
-			// Le client demande la permission avant d'envoyer un gros corps. Les contrôles sont passés : on dit oui.
-			c.SetWriteDeadline(time.Now().Add(d.pause))
-			io.WriteString(c, "HTTP/1.1 100 Continue\r\n\r\n")
-		}
-		go func() {
-			defer secours()
-			b := r.envoyer(service, c, br, req.Corps, s.CorpsMax)
-			delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(s.Attente)) })
-			envoi <- b
-			if b.lire != nil {
-				service.Close() // la requête est perdue : débloquer tout de suite la lecture de la réponse
-			}
-		}()
+	envoi, guetFini := make(chan bilan, 1), make(chan struct{})
+	service.SetReadDeadline(time.Now().Add(d.corps + s.Attente))
+	if len(attendu) > 0 && req.Corps != 0 {
+		// Le client demande la permission avant d'envoyer un gros corps. Les contrôles sont passés : on dit oui.
+		c.SetWriteDeadline(time.Now().Add(d.pause))
+		io.WriteString(c, "HTTP/1.1 100 Continue\r\n\r\n")
 	}
+	go func() {
+		defer close(guetFini)
+		defer secours()
+		b := r.envoyer(service, c, br, req.Corps, s.CorpsMax)
+		delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(s.Attente)) })
+		c.SetReadDeadline(time.Time{}) // avant « envoi » : ensuite, seul echange touche à ce délai
+		envoi <- b
+		if b.lire != nil || b.ecrire == nil && parti(br) {
+			service.Close() // plus personne n'attend la réponse : débloquer sa lecture, et rendre la place du site
+		}
+	}()
 
 	retour := bufio.NewReader(service)
 	// Attendre le premier octet, puis redonner le même temps pour la tête entière. Seulement si l'octet est venu : un
@@ -237,6 +234,9 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 			}
 		default:
 		}
+		if errors.Is(err, net.ErrClosed) {
+			return false // fermé par nous, parce que le client est parti : ni panne du service, ni personne à prévenir
+		}
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return r.refuser(c, req, 504, err)
 		}
@@ -256,7 +256,7 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		errLire, errEcrire := copier(dst, http1.Corps(retour, rep.Corps),
 			func() { service.SetReadDeadline(time.Now().Add(s.Silence)) },
 			func() { c.SetWriteDeadline(time.Now().Add(d.pause)) })
-		if errLire != nil {
+		if errLire != nil && !errors.Is(errLire, net.ErrClosed) {
 			// Trop tard pour un code d'erreur : la tête est partie. Fermer avant la fin annoncée est le seul signal
 			// qui reste, et le client voit bien que le corps est incomplet.
 			log.Printf("%s %q : réponse coupée, %v", ip, req.Hote, errLire)
@@ -276,9 +276,30 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 	// Garder la connexion seulement si tout le corps a été lu : sinon, ses restes seraient lus comme une requête.
 	select {
 	case b := <-envoi:
-		return b.lire == nil && b.ecrire == nil
+		if b.lire != nil || b.ecrire != nil {
+			return false
+		}
+		// Arrêter le guet avant de relire la connexion : deux goroutines ne peuvent pas partager br. Un délai déjà
+		// passé débloque sa lecture, sans perdre les octets reçus.
+		c.SetReadDeadline(time.Now())
+		<-guetFini
+		return true
 	case <-time.After(100 * time.Millisecond):
 		return false
+	}
+}
+
+// parti attend que le client ferme sa connexion, et rend vrai dans ce cas. Vrai aussi quand echange arrête le guet :
+// la réponse est alors finie, et fermer le service ne coupe plus rien.
+// Sans lui, un client de notifications qui s'en va garderait sa place chez le site pendant tout Silence.
+// Peek ne consomme rien : si le client envoie déjà sa requête suivante, elle reste dans br, et on guette la suite.
+// shortcut: le guet s'arrête quand br est plein (4 Ko envoyés d'avance) ; la place est alors rendue par les délais.
+func parti(br *bufio.Reader) bool {
+	for {
+		_, err := br.Peek(br.Buffered() + 1)
+		if err != nil {
+			return err != bufio.ErrBufferFull
+		}
 	}
 }
 

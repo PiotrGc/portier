@@ -79,12 +79,12 @@ muter "corps annoncé trop grand" $F 'if req.Corps > s.CorpsMax {' 'if false {' 
 muter "morceaux sans limite" $F 'p.reste < 0 {' 'false {' $P
 muter "tête du client sans délai" $F 'c.SetReadDeadline(time.Now().Add(r.delais.tete))' '' $P
 muter "pas de durée totale pour le corps" $F 'if fin.Before(limite) {' 'if false {' $P
-muter "service muet attendu sans fin" $F 'envoi <- bilan{}' 'service.SetReadDeadline(time.Time{}); envoi <- bilan{}; retour := bufio.NewReader(service); retour.Peek(1)' $P
+muter "service muet attendu sans fin" $F 'delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(s.Attente)) })' '' $P
 muter "silence au milieu sans fin" $F 'service.SetReadDeadline(time.Now().Add(s.Silence))' 'service.SetReadDeadline(time.Time{})' $P
 muter "client qui ne lit pas gardé" $F 'func() { c.SetWriteDeadline(time.Now().Add(d.pause)) })' 'func() { c.SetWriteDeadline(time.Time{}) })' $P
-muter "refus du corps retardé" $F 'service.Close() // la' '// la' $P
+muter "refus du corps retardé" $F 'if b.lire != nil || b.ecrire == nil' 'if b.ecrire == nil' $P
 muter "réponse coupée finie proprement" $F 'if errLire != nil || errEcrire != nil {' 'if errEcrire != nil {' $P
-muter "restes du corps lus comme une requête" $F 'return b.lire == nil && b.ecrire == nil' '_ = b; return true' $P
+muter "restes du corps lus comme une requête" $F 'if b.lire != nil || b.ecrire != nil {' 'if b.lire != nil && b.ecrire != nil {' $P
 muter "connexion gardée sans attendre la fin du corps" $F 'case <-time.After(100 * time.Millisecond):' 'case <-time.After(0): return true' $P
 muter "cause envoyée au client" $F 'corps := texte + "\n"' 'corps := texte + cause.Error() + "\n"' $P
 muter "Expect inconnu accepté" $F 'return r.refuser(c, req, 417,' '_ = append([]any{}, 417,' $P
@@ -99,8 +99,12 @@ F=internal/relais/relais.go
 muter "site sans limite de requêtes" $F 'make(chan struct{}, s.Simultanees)' 'make(chan struct{}, 100*s.Simultanees)' $P
 muter "place jamais rendue" $F 'defer func() { <-s.places }()' '' $P
 muter "limite de corps du site ignorée (morceaux)" $F '&plafond{http1.Corps(br, n), max}' '&plafond{http1.Corps(br, n), 1<<40}' $P
-muter "délai du site ignoré" $F 'envoi <- bilan{}' 'service.SetReadDeadline(time.Now().Add(d.pause)); envoi <- bilan{}' $P
+muter "délai du site ignoré" $F 'delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(s.Attente)) })' 'delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(d.pause)) })' $P
 muter "service muet attendu deux fois" $F 'if err == nil {' 'if true {' $P
+partie=V0.1.1
+muter "départ du client pas vu" $F 'b.ecrire == nil && parti(br)' 'b.ecrire == nil && false' $P
+muter "requête entamée cache le départ" $F 'br.Peek(br.Buffered() + 1)' 'br.Peek(1); if err == nil { return false }' $P
+partie=V0.1
 P=.
 F=config.go
 muter "clé inconnue ignorée" $F 'json.RejectUnknownMembers(true)' 'json.RejectUnknownMembers(false)' $P

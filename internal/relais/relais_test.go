@@ -619,3 +619,42 @@ func TestDelaisParSite(t *testing.T) {
 		t.Errorf("service muet : %v d'attente au lieu d'une seconde", d)
 	}
 }
+
+// Un client qui part rend tout de suite la place du site, que le service n'ait encore rien dit ou soit au milieu de sa
+// réponse, et même si le client avait envoyé d'avance le début d'une autre requête.
+func TestClientParti(t *testing.T) {
+	t.Parallel()
+	for nom, c := range map[string]struct{ debut, enPlus string }{
+		"avant la réponse":     {"", ""},
+		"pendant la réponse":   {"HTTP/1.1 200 OK\r\n\r\n", ""},
+		"requête déjà entamée": {"", "GET /"},
+	} {
+		recu, lache := make(chan struct{}, 1), make(chan struct{}, 1)
+		service, _ := serviceBrut(t, func(s net.Conn, br *bufio.Reader) {
+			http1.LireRequete(br)
+			io.WriteString(s, c.debut)
+			recu <- struct{}{}
+			io.Copy(io.Discard, br) // se termine quand portier ferme
+			lache <- struct{}{}
+		})
+		lent := devant(service)
+		lent.Simultanees, lent.Attente, lent.Silence = 1, 8*time.Second, 8*time.Second
+		client := ouvrir(t, demarrerSites(t, map[string]Site{hote: lent}))
+		io.WriteString(client, "GET / HTTP/1.1\r\nHost: "+hote+"\r\n\r\n"+c.enPlus)
+		<-recu
+		if c.debut != "" {
+			bufio.NewReader(client).ReadString('\n')
+		}
+		select {
+		case <-lache:
+			t.Errorf("%s : coupé alors que le client est là", nom)
+		case <-time.After(200 * time.Millisecond):
+		}
+		client.Close()
+		select {
+		case <-lache:
+		case <-time.After(3 * time.Second):
+			t.Errorf("%s : place gardée après le départ du client", nom)
+		}
+	}
+}

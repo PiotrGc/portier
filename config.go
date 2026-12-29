@@ -69,7 +69,7 @@ func lireConfig(r io.Reader) (string, map[string]relais.Site, error) {
 			normale, max int
 		}{
 			{"corps_max_ko", &s.CorpsMaxKo, 10 << 10, 1 << 20}, // 10 Mo, au plus 1 Go
-			{"simultanees_max", &s.SimultaneesMax, 64, 256},    // un quart des clients : un site plein laisse de la place
+			{"simultanees_max", &s.SimultaneesMax, 64, 128},    // au plus la moitié des 256 clients : il en reste aux autres sites
 			{"attente_s", &s.AttenteS, 30, 3600},               // avant le début de la réponse
 			{"silence_s", &s.SilenceS, 60, 24 * 3600},          // au milieu de la réponse
 		} {

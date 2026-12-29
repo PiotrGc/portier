@@ -16,7 +16,7 @@ import (
 )
 
 // version est affichée par « portier -version ». Elle suit les versions du plan (V0.1 → 0.1.0).
-const version = "0.1.0"
+const version = "0.1.1"
 
 func main() {
 	voir := flag.Bool("version", false, "affiche la version et quitte")
