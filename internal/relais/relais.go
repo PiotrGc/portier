@@ -22,39 +22,54 @@ import (
 	"github.com/PiotrGc/portier/internal/http1"
 )
 
-// delais : combien de temps portier attend, à chaque étape.
+// delais : combien de temps portier attend, à chaque étape. Les délais propres à un service sont dans Site.
 type delais struct {
 	inactif   time.Duration // client connecté qui ne demande rien
 	tete      time.Duration // client qui envoie sa première ligne et ses en-têtes
 	corps     time.Duration // client qui envoie son corps, du début à la fin
 	pause     time.Duration // client qui s'arrête au milieu, ou qui ne lit plus
-	connexion time.Duration // service à joindre
-	attente   time.Duration // service qui prépare sa réponse, une fois la requête reçue
-	silence   time.Duration // service qui s'arrête au milieu de sa réponse
+	connexion time.Duration // service à joindre, et place à attendre quand son site est plein
 	arret     time.Duration // requêtes en cours quand portier s'arrête
 }
 
 var delaisNormaux = delais{
 	inactif: 60 * time.Second, tete: 10 * time.Second, corps: 5 * time.Minute, pause: 30 * time.Second,
-	connexion: 2 * time.Second, attente: 30 * time.Second, silence: 60 * time.Second, arret: 10 * time.Second,
+	connexion: 2 * time.Second, arret: 10 * time.Second,
 }
 
-const (
-	maxConnexions = 256      // clients en même temps ; les suivants attendent dans la file du système
-	corpsMax      = 10 << 20 // 10 Mo par requête
-)
+// maxClients : clients en même temps, tous sites confondus ; les suivants attendent dans la file du système.
+const maxClients = 256
 
-// Relais envoie les requêtes pour Hote au service Vers (« 127.0.0.1:9000 »).
+// Site : un service et ses limites. Les valeurs sont vérifiées par celui qui les donne (config.go).
+type Site struct {
+	Vers        string        // son adresse, « 127.0.0.1:9000 »
+	CorpsMax    int64         // octets par requête
+	Simultanees int           // requêtes en même temps
+	Attente     time.Duration // pour commencer à répondre, une fois la requête reçue
+	Silence     time.Duration // pause permise au milieu de la réponse
+}
+
+// site ajoute à Site le compteur de ses requêtes en cours.
+type site struct {
+	Site
+	places chan struct{}
+}
+
+// Relais choisit le service d'après le nom demandé. sites ne change plus après Nouveau : les goroutines peuvent donc
+// le lire ensemble sans verrou.
 type Relais struct {
-	Hote, Vers string
-	delais     delais
-	places     int
-	corpsMax   int64
+	sites  map[string]site
+	delais delais
+	places int
 }
 
-// Nouveau prépare un relais vers un seul service, avec les limites normales.
-func Nouveau(hote, vers string) *Relais {
-	return &Relais{Hote: hote, Vers: vers, delais: delaisNormaux, places: maxConnexions, corpsMax: corpsMax}
+// Nouveau prépare un relais. Les clés de sites sont des noms en minuscules, sans port.
+func Nouveau(sites map[string]Site) *Relais {
+	r := &Relais{sites: map[string]site{}, delais: delaisNormaux, places: maxClients}
+	for nom, s := range sites {
+		r.sites[nom] = site{s, make(chan struct{}, s.Simultanees)}
+	}
+	return r
 }
 
 // Servir accepte les clients jusqu'à la fin de ctx, puis laisse un court délai aux requêtes en cours.
@@ -143,10 +158,11 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		return r.refuser(c, req, codeClient(err), err)
 	}
 	// Tous les refus possibles d'abord : le service ne voit jamais une requête refusée.
-	if nomHote(req.Hote) != r.Hote {
+	s, connu := r.sites[nomHote(req.Hote)]
+	if !connu {
 		return r.refuser(c, req, 421, errors.New("hôte inconnu"))
 	}
-	if req.Corps > r.corpsMax {
+	if req.Corps > s.CorpsMax {
 		return r.refuser(c, req, 413, errors.New("corps trop grand"))
 	}
 	attendu := req.Entetes.Valeurs("Expect")
@@ -154,9 +170,18 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		return r.refuser(c, req, 417, errors.New("en-tête Expect inconnu"))
 	}
 
+	// Prendre une place chez ce site, ou attendre un peu qu'une autre requête finisse. Un site lent ne peut donc pas
+	// occuper toutes les places de portier, et un petit service ne reçoit jamais plus que ce qu'il supporte.
+	select {
+	case s.places <- struct{}{}:
+		defer func() { <-s.places }()
+	case <-time.After(d.connexion):
+		return r.refuser(c, req, 503, errors.New("site plein"))
+	}
+
 	// Une connexion neuve par requête, fermée à la fin. shortcut: une réserve de connexions irait plus vite, à faire
 	// si la mesure le demande. Avantage d'ici là : un service qui envoie trop d'octets ne salit pas la réponse d'après.
-	service, err := net.DialTimeout("tcp", r.Vers, d.connexion)
+	service, err := net.DialTimeout("tcp", s.Vers, d.connexion)
 	if err != nil {
 		return r.refuser(c, req, 502, err)
 	}
@@ -173,10 +198,10 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 	var delaiReponse sync.Once
 	envoi := make(chan bilan, 1)
 	if req.Corps == 0 {
-		service.SetReadDeadline(time.Now().Add(d.attente))
+		service.SetReadDeadline(time.Now().Add(s.Attente))
 		envoi <- bilan{}
 	} else {
-		service.SetReadDeadline(time.Now().Add(d.corps + d.attente))
+		service.SetReadDeadline(time.Now().Add(d.corps + s.Attente))
 		if len(attendu) > 0 {
 			// Le client demande la permission avant d'envoyer un gros corps. Les contrôles sont passés : on dit oui.
 			c.SetWriteDeadline(time.Now().Add(d.pause))
@@ -184,8 +209,8 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		}
 		go func() {
 			defer secours()
-			b := r.envoyer(service, c, br, req.Corps)
-			delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(d.attente)) })
+			b := r.envoyer(service, c, br, req.Corps, s.CorpsMax)
+			delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(s.Attente)) })
 			envoi <- b
 			if b.lire != nil {
 				service.Close() // la requête est perdue : débloquer tout de suite la lecture de la réponse
@@ -194,10 +219,15 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 	}
 
 	retour := bufio.NewReader(service)
-	retour.Peek(1) // une erreur ici se retrouve dans LireReponse
+	// Attendre le premier octet, puis redonner le même temps pour la tête entière. Seulement si l'octet est venu : un
+	// tampon oublie son erreur une fois rendue, donc relire après un échec attendrait le service muet deux fois.
+	var rep http1.Reponse
+	_, err = retour.Peek(1)
 	delaiReponse.Do(func() {})
-	service.SetReadDeadline(time.Now().Add(d.attente))
-	rep, err := http1.LireReponse(retour, req.Methode)
+	if err == nil {
+		service.SetReadDeadline(time.Now().Add(s.Attente))
+		rep, err = http1.LireReponse(retour, req.Methode)
+	}
 	if err != nil {
 		// Si c'est le corps du client qui a tout arrêté, la faute est à lui : 400, 408 ou 413, pas 502.
 		select {
@@ -224,7 +254,7 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 			dst = http1.EcrivainMorceaux{W: c}
 		}
 		errLire, errEcrire := copier(dst, http1.Corps(retour, rep.Corps),
-			func() { service.SetReadDeadline(time.Now().Add(d.silence)) },
+			func() { service.SetReadDeadline(time.Now().Add(s.Silence)) },
 			func() { c.SetWriteDeadline(time.Now().Add(d.pause)) })
 		if errLire != nil {
 			// Trop tard pour un code d'erreur : la tête est partie. Fermer avant la fin annoncée est le seul signal
@@ -252,14 +282,14 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 	}
 }
 
-// envoyer recopie le corps du client vers le service. n : sa taille, ou http1.Morceaux.
-func (r *Relais) envoyer(service net.Conn, c *net.TCPConn, br *bufio.Reader, n int64) bilan {
+// envoyer recopie le corps du client vers le service. n : sa taille, ou http1.Morceaux ; max : octets permis.
+func (r *Relais) envoyer(service net.Conn, c *net.TCPConn, br *bufio.Reader, n, max int64) bilan {
 	fin := time.Now().Add(r.delais.corps)
 	var dst io.Writer = service
 	if n < 0 {
 		dst = http1.EcrivainMorceaux{W: service}
 	}
-	errLire, errEcrire := copier(dst, &plafond{http1.Corps(br, n), r.corpsMax},
+	errLire, errEcrire := copier(dst, &plafond{http1.Corps(br, n), max},
 		func() {
 			// Deux limites : une pause trop longue, et une durée totale (un octet de temps en temps ne suffit pas).
 			limite := time.Now().Add(r.delais.pause)
@@ -327,7 +357,7 @@ func codeClient(err error) int {
 var textes = map[int]string{
 	400: "Bad Request", 408: "Request Timeout", 413: "Content Too Large", 417: "Expectation Failed",
 	421: "Misdirected Request", 431: "Request Header Fields Too Large", 501: "Not Implemented", 502: "Bad Gateway",
-	504: "Gateway Timeout", 505: "HTTP Version Not Supported",
+	503: "Service Unavailable", 504: "Gateway Timeout", 505: "HTTP Version Not Supported",
 }
 
 // refuser répond par un code d'erreur, et rien d'autre : la vraie cause (adresse du service, délai…) va seulement

@@ -1,0 +1,13 @@
+{
+  "ecouter": "127.0.0.1:8080",
+  "sites": {
+    "notes.localhost": { "vers": "127.0.0.1:9000" },
+    "alertes.localhost": {
+      "vers": "127.0.0.1:9001",
+      "corps_max_ko": 64,
+      "simultanees_max": 8,
+      "attente_s": 5,
+      "silence_s": 3600
+    }
+  }
+}

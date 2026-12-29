@@ -12,7 +12,7 @@ dossier=$(mktemp -d) || exit 1
 
 # une NOM FICHIER ANCIEN NOUVEAU PAQUET COPIE : applique la mutation dans sa copie, et écrit le verdict.
 une() {
-  mkdir "$6" && cp -r go.mod ./*.go internal "$6" && cd "$6" || return
+  mkdir "$6" && cp -r go.mod ./*.go exemples internal "$6" && cd "$6" || return
   n=$(grep -cF -- "$3" "$2")
   if [ "$n" != "1" ]; then echo "MOTIF INTROUVABLE ($n fois) : $1"; return; fi
   # Remplacement littéral, sans regex : les motifs passent par l'environnement (awk -v interpréterait les \).
@@ -74,13 +74,13 @@ muter "tirets bas pas reconnus" $F 'strings.ReplaceAll(strings.ToLower(nom), "_"
 muter "faux port accepté" $F 'avecPort && err != nil' 'avecPort && err == nil && false' $P
 muter "majuscules dans Host refusées" $F 'return strings.ToLower(nom)' 'return nom' $P
 F=internal/relais/relais.go
-muter "hôte inconnu accepté" $F 'if nomHote(req.Hote) != r.Hote {' 'if false {' $P
-muter "corps annoncé trop grand" $F 'if req.Corps > r.corpsMax {' 'if false {' $P
+muter "hôte inconnu accepté" $F 'if !connu {' 'if !connu && s.Vers == "x" {' $P
+muter "corps annoncé trop grand" $F 'if req.Corps > s.CorpsMax {' 'if false {' $P
 muter "morceaux sans limite" $F 'p.reste < 0 {' 'false {' $P
 muter "tête du client sans délai" $F 'c.SetReadDeadline(time.Now().Add(r.delais.tete))' '' $P
 muter "pas de durée totale pour le corps" $F 'if fin.Before(limite) {' 'if false {' $P
 muter "service muet attendu sans fin" $F 'envoi <- bilan{}' 'service.SetReadDeadline(time.Time{}); envoi <- bilan{}; retour := bufio.NewReader(service); retour.Peek(1)' $P
-muter "silence au milieu sans fin" $F 'service.SetReadDeadline(time.Now().Add(d.silence))' 'service.SetReadDeadline(time.Time{})' $P
+muter "silence au milieu sans fin" $F 'service.SetReadDeadline(time.Now().Add(s.Silence))' 'service.SetReadDeadline(time.Time{})' $P
 muter "client qui ne lit pas gardé" $F 'func() { c.SetWriteDeadline(time.Now().Add(d.pause)) })' 'func() { c.SetWriteDeadline(time.Time{}) })' $P
 muter "refus du corps retardé" $F 'service.Close() // la' '// la' $P
 muter "réponse coupée finie proprement" $F 'if errLire != nil || errEcrire != nil {' 'if errEcrire != nil {' $P
@@ -90,7 +90,28 @@ muter "cause envoyée au client" $F 'corps := texte + "\n"' 'corps := texte + ca
 muter "Expect inconnu accepté" $F 'return r.refuser(c, req, 417,' '_ = append([]any{}, 417,' $P
 muter "clients sans limite" $F 'make(chan struct{}, r.places)' 'make(chan struct{}, 100*r.places)' $P
 muter "client inactif retarde l'arrêt" $F 'annuler := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })' 'annuler := func() {}' $P
-muter "écoute sur tout le réseau" main.go '!a.Addr().IsLoopback()' '!a.IsValid()' .
+muter "écoute sur tout le réseau" config.go '!a.Addr().IsLoopback()' '!a.IsValid()' .
+
+# ---------- V0.1 : plusieurs services ----------
+partie=V0.1
+P=./internal/relais/
+F=internal/relais/relais.go
+muter "site sans limite de requêtes" $F 'make(chan struct{}, s.Simultanees)' 'make(chan struct{}, 100*s.Simultanees)' $P
+muter "place jamais rendue" $F 'defer func() { <-s.places }()' '' $P
+muter "limite de corps du site ignorée (morceaux)" $F '&plafond{http1.Corps(br, n), max}' '&plafond{http1.Corps(br, n), 1<<40}' $P
+muter "délai du site ignoré" $F 'envoi <- bilan{}' 'service.SetReadDeadline(time.Now().Add(d.pause)); envoi <- bilan{}' $P
+muter "service muet attendu deux fois" $F 'if err == nil {' 'if true {' $P
+P=.
+F=config.go
+muter "clé inconnue ignorée" $F 'json.RejectUnknownMembers(true)' 'json.RejectUnknownMembers(false)' $P
+muter "aucun site accepté" $F 'if len(f.Sites) == 0 {' 'if false {' $P
+muter "nom de site pas vérifié" $F 'if !nomDeSite.MatchString(nom) {' 'if false {' $P
+muter "port zéro accepté" $F '|| n == 0' '|| n == 70000' $P
+muter "service sans adresse accepté" $F ' || hote == ""' ' || hote == "x"' $P
+muter "portier vers lui-même" $F 'if s.Vers == f.Ecouter {' 'if false {' $P
+muter "limites négatives acceptées" $F '*x.valeur < 0 || ' '' $P
+muter "limites énormes acceptées" $F ' || *x.valeur > x.max' '' $P
+muter "Ko pris pour des octets" $F 'int64(s.CorpsMaxKo) << 10' 'int64(s.CorpsMaxKo)' $P
 
 wait
 cat "$dossier"/*.verdict

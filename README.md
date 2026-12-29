@@ -6,17 +6,40 @@ Un reverse proxy en Go, écrit à la main pour comprendre ce que fait Caddy. Il 
 
 ```sh
 bash scripts/go.sh go build -o portier .     # Go tourne dans une image épinglée, rien à installer
-./portier -hote notes.localhost -vers 127.0.0.1:9000
+./portier -config exemples/portier.json
 curl http://notes.localhost:8080/            # les noms en .localhost mènent toujours à ce PC
 ```
+
+## Configurer
+
+```json
+{
+  "ecouter": "127.0.0.1:8080",
+  "sites": {
+    "notes.localhost": { "vers": "127.0.0.1:9000" },
+    "alertes.localhost": { "vers": "127.0.0.1:9001", "corps_max_ko": 64, "simultanees_max": 8 }
+  }
+}
+```
+
+| Clé d'un site | Rôle | Sans elle |
+|---|---|---|
+| `vers` | adresse du service | obligatoire |
+| `corps_max_ko` | taille du corps d'une requête ; au-delà, 413 | 10 240 (10 Mo) |
+| `simultanees_max` | requêtes en même temps ; au-delà, 2 s d'attente puis 503 | 64 |
+| `attente_s` | temps du service pour commencer à répondre ; au-delà, 504 | 30 |
+| `silence_s` | pause permise au milieu d'une réponse (à monter pour des notifications en direct) | 60 |
+
+Une clé inconnue, un site en double ou une valeur absurde arrête le démarrage. Un changement demande un redémarrage.
 
 ## Les défenses
 
 - **Contrebande de requêtes** : tout ce qui peut se lire de deux façons est refusé (`Content-Length` avec `Transfer-Encoding`, longueurs répétées, fins de ligne inexactes, deux `Host`…). Rien n'est « réparé ».
 - **Fausses identités** : `X-Forwarded-*`, `Forwarded` et `X-Real-IP` du client sont effacés, même écrits avec des `_`, puis réécrits par portier.
 - **En-têtes de saut** : `Connection` et tout ce qu'il nomme, `Upgrade`, `TE`, `Proxy-*`… s'arrêtent à portier, dans les deux sens.
-- **Destinations** : elles viennent des options, jamais du client. Un hôte inconnu reçoit un 421, sans que le service soit contacté.
-- **Temps et taille bornés** : 32 Ko d'en-têtes, 10 Mo de corps, 256 clients, et un délai à chaque étape, pour le client comme pour le service.
+- **Destinations** : elles viennent de la configuration, jamais du client. Un hôte inconnu reçoit un 421, sans que le service soit contacté.
+- **Temps et taille bornés** : 32 Ko d'en-têtes, corps limité par site, 256 clients, et un délai à chaque étape, pour le client comme pour le service.
+- **Sites séparés** : un site lent ou plein garde ses propres places, les autres continuent.
 - **Service menteur** : une connexion neuve par requête. Des octets en trop sont jetés ; un corps trop court se voit chez le client.
 - **Erreurs muettes** : le client voit « 502 Bad Gateway », la cause reste dans le journal.
 - **Écoute locale** : `127.0.0.1` seulement, sans option pour faire autrement.

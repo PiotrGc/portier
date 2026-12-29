@@ -21,7 +21,7 @@ import (
 	"github.com/PiotrGc/portier/internal/http1"
 )
 
-const site = "notes.localhost"
+const hote = "notes.localhost"
 
 func TestMain(m *testing.M) {
 	log.SetOutput(io.Discard)
@@ -31,13 +31,30 @@ func TestMain(m *testing.M) {
 // courts : les mêmes délais, en plus court, pour que les tests ne durent pas une minute.
 var courts = delais{
 	inactif: 2 * time.Second, tete: 300 * time.Millisecond, corps: 900 * time.Millisecond, pause: 300 * time.Millisecond,
-	connexion: time.Second, attente: 300 * time.Millisecond, silence: 600 * time.Millisecond, arret: 2 * time.Second,
+	connexion: 300 * time.Millisecond, arret: 2 * time.Second,
 }
 
-// demarrer lance un portier devant vers, sur un port libre, et rend son adresse.
+// devant : un site de test, avec des délais courts lui aussi.
+func devant(vers string) Site {
+	return Site{Vers: vers, CorpsMax: 10 << 20, Simultanees: 64, Attente: 300 * time.Millisecond, Silence: 600 * time.Millisecond}
+}
+
+// petitCorps : 100 octets au plus, et un long délai de réponse, pour voir qu'un refus ne l'attend pas.
+func petitCorps(r *Relais) {
+	s := r.sites[hote]
+	s.CorpsMax, s.Attente = 100, 5*time.Second
+	r.sites[hote] = s
+}
+
+// demarrer lance un portier devant un seul service, sur un port libre, et rend son adresse.
 func demarrer(t *testing.T, vers string, regler ...func(*Relais)) string {
 	t.Helper()
-	r := Nouveau(site, vers)
+	return demarrerSites(t, map[string]Site{hote: devant(vers)}, regler...)
+}
+
+func demarrerSites(t *testing.T, sites map[string]Site, regler ...func(*Relais)) string {
+	t.Helper()
+	r := Nouveau(sites)
 	r.delais = courts
 	for _, f := range regler {
 		f(r)
@@ -119,7 +136,7 @@ func demander(t *testing.T, methode, adresse, chemin string, corps io.Reader) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Host = site
+	req.Host = hote
 	rep, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, "", err
@@ -145,10 +162,10 @@ func TestRelayer(t *testing.T) {
 		corps   io.Reader
 		voulu   string
 	}{
-		{"GET", nil, "GET //a%2Fb?c=%20d " + site + " 0 0"},
-		{"POST", strings.NewReader(gros), "POST //a%2Fb?c=%20d " + site + " 200000 200000"},
+		{"GET", nil, "GET //a%2Fb?c=%20d " + hote + " 0 0"},
+		{"POST", strings.NewReader(gros), "POST //a%2Fb?c=%20d " + hote + " 200000 200000"},
 		// Un io.Reader dont Go ne connaît pas la taille part en morceaux : le service doit les voir aussi (-1).
-		{"PUT", io.MultiReader(strings.NewReader(gros)), "PUT //a%2Fb?c=%20d " + site + " -1 200000"},
+		{"PUT", io.MultiReader(strings.NewReader(gros)), "PUT //a%2Fb?c=%20d " + hote + " -1 200000"},
 	}
 	for _, c := range cas {
 		rep, corps, err := demander(t, c.methode, portier, "//a%2Fb?c=%20d", c.corps)
@@ -194,8 +211,8 @@ func TestEntetesVersLeService(t *testing.T) {
 func TestRefusSansToucherAuService(t *testing.T) {
 	t.Parallel()
 	service, visites := repond(t, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-	portier := demarrer(t, service, func(r *Relais) { r.corpsMax = 100 })
-	h := "Host: " + site + "\r\n"
+	portier := demarrer(t, service, petitCorps)
+	h := "Host: " + hote + "\r\n"
 	cas := []struct {
 		nom, texte string
 		code       int
@@ -203,7 +220,7 @@ func TestRefusSansToucherAuService(t *testing.T) {
 		{"contrebande", "POST / HTTP/1.1\r\n" + h + "Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /cache HTTP/1.1\r\n" + h + "\r\n", 400},
 		{"hôte inconnu", "GET / HTTP/1.1\r\nHost: pirate.test\r\n\r\n", 421},
 		{"hôte par IP", "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", 421},
-		{"hôte avec faux port", "GET / HTTP/1.1\r\nHost: " + site + ":80@pirate.test\r\n\r\n", 421},
+		{"hôte avec faux port", "GET / HTTP/1.1\r\nHost: " + hote + ":80@pirate.test\r\n\r\n", 421},
 		{"destination du client", "GET http://pirate.test/ HTTP/1.1\r\n" + h + "\r\n", 400},
 		{"corps annoncé trop grand", "POST / HTTP/1.1\r\n" + h + "Content-Length: 101\r\n\r\n", 413},
 		{"Expect inconnu", "POST / HTTP/1.1\r\n" + h + "Expect: cafe\r\nContent-Length: 1\r\n\r\n", 417},
@@ -233,8 +250,8 @@ func TestCorpsClientMauvais(t *testing.T) {
 		entier <- err == nil
 	})
 	// Un long délai de réponse : le refus ne doit pas l'attendre.
-	portier := demarrer(t, service, func(r *Relais) { r.corpsMax, r.delais.attente = 100, 5*time.Second })
-	debut := "POST / HTTP/1.1\r\nHost: " + site + "\r\n"
+	portier := demarrer(t, service, petitCorps)
+	debut := "POST / HTTP/1.1\r\nHost: " + hote + "\r\n"
 	for _, c := range []struct {
 		nom, texte string
 		code       int
@@ -298,7 +315,7 @@ func TestServiceEnPanne(t *testing.T) {
 		portier := demarrer(t, c.adresse)
 		voulu := fmt.Sprintf("%d %s", c.code, textes[c.code])
 		depart := time.Now()
-		lu := brut(t, portier, "GET / HTTP/1.1\r\nHost: "+site+"\r\n\r\n")
+		lu := brut(t, portier, "GET / HTTP/1.1\r\nHost: "+hote+"\r\n\r\n")
 		if lu != fmt.Sprintf("HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s\n", voulu, len(voulu)+1, voulu) {
 			t.Errorf("%s : %q", c.nom, lu)
 		}
@@ -340,7 +357,7 @@ func TestServiceTropBavard(t *testing.T) {
 	t.Parallel()
 	service, visites := repond(t, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcHTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\npirate")
 	portier := demarrer(t, service)
-	une := "GET / HTTP/1.1\r\nHost: " + site + "\r\n"
+	une := "GET / HTTP/1.1\r\nHost: " + hote + "\r\n"
 	// Les deux requêtes partent d'un coup : portier doit les séparer lui-même.
 	lu := brut(t, portier, une+"\r\n"+une+"Connection: close\r\n\r\n")
 	voulu := "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcHTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"
@@ -357,7 +374,7 @@ func TestConnexionReutiliseeApresUnCorps(t *testing.T) {
 		w.Header()["Date"] = nil
 		w.Write(corps) // faux service, jamais lu par un navigateur. nosemgrep
 	})
-	h := " / HTTP/1.1\r\nHost: " + site + "\r\n"
+	h := " / HTTP/1.1\r\nHost: " + hote + "\r\n"
 	lu := brut(t, demarrer(t, service), "POST"+h+"Content-Length: 3\r\n\r\nabc"+
 		"POST"+h+"Transfer-Encoding: chunked\r\n\r\n3\r\ndef\r\n0\r\n\r\n"+"GET"+h+"Connection: close\r\n\r\n")
 	if strings.Count(lu, "HTTP/1.1 200 OK") != 3 || !strings.Contains(lu, "\r\n\r\nabcHTTP") || !strings.Contains(lu, "\r\n\r\ndefHTTP") {
@@ -377,7 +394,7 @@ func TestReponseAvantLaFinDuCorps(t *testing.T) {
 	portier := demarrer(t, service, func(r *Relais) {
 		r.delais.pause, r.delais.corps, r.delais.inactif = 5*time.Second, 5*time.Second, 5*time.Second
 	})
-	une := " / HTTP/1.1\r\nHost: " + site + "\r\n"
+	une := " / HTTP/1.1\r\nHost: " + hote + "\r\n"
 	depart := time.Now()
 	lu := brut(t, portier, "POST"+une+"Content-Length: 1000\r\n\r\nGET"+une+"\r\n")
 	if strings.Count(lu, "HTTP/1.1") != 1 || !strings.HasPrefix(lu, "HTTP/1.1 401 ") || visites.Load() != 1 || time.Since(depart) > 3*time.Second {
@@ -403,7 +420,7 @@ func TestPermissionAvantLeCorps(t *testing.T) {
 		fmt.Fprintf(w, "%s%s", corps, r.Header.Get("Expect")) // faux service, jamais lu par un navigateur. nosemgrep
 	})
 	c := ouvrir(t, demarrer(t, service))
-	io.WriteString(c, "POST / HTTP/1.1\r\nHost: "+site+"\r\nExpect: 100-Continue\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
+	io.WriteString(c, "POST / HTTP/1.1\r\nHost: "+hote+"\r\nExpect: 100-Continue\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
 	debut := make([]byte, len("HTTP/1.1 100 Continue\r\n\r\n"))
 	if _, err := io.ReadFull(c, debut); err != nil || string(debut) != "HTTP/1.1 100 Continue\r\n\r\n" {
 		t.Fatalf("%q, %v", debut, err)
@@ -425,7 +442,7 @@ func TestAuFurEtAMesure(t *testing.T) {
 		io.WriteString(w, "deux")
 	})
 	req, _ := http.NewRequest("GET", "http://"+demarrer(t, service), nil)
-	req.Host = site
+	req.Host = hote
 	rep, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -450,7 +467,7 @@ func TestClientQuiNeLitPas(t *testing.T) {
 		io.Copy(c, zeros{})
 		close(lache)
 	})
-	io.WriteString(ouvrir(t, demarrer(t, service)), "GET / HTTP/1.1\r\nHost: "+site+"\r\n\r\n")
+	io.WriteString(ouvrir(t, demarrer(t, service)), "GET / HTTP/1.1\r\nHost: "+hote+"\r\n\r\n")
 	select {
 	case <-lache:
 	case <-time.After(5 * time.Second):
@@ -469,10 +486,10 @@ func TestNombreDeClients(t *testing.T) {
 	service, visites := repond(t, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 	portier := demarrer(t, service, func(r *Relais) { r.places = 1 })
 	premier := ouvrir(t, portier)
-	io.WriteString(premier, "GET / HTTP/1.1\r\nHost: "+site+"\r\n\r\n")
+	io.WriteString(premier, "GET / HTTP/1.1\r\nHost: "+hote+"\r\n\r\n")
 	bufio.NewReader(premier).ReadString('\n')
 	second := ouvrir(t, portier)
-	io.WriteString(second, "GET / HTTP/1.1\r\nHost: "+site+"\r\nConnection: close\r\n\r\n")
+	io.WriteString(second, "GET / HTTP/1.1\r\nHost: "+hote+"\r\nConnection: close\r\n\r\n")
 	time.Sleep(100 * time.Millisecond)
 	if visites.Load() != 1 {
 		t.Errorf("%d visites alors que la seule place est prise", visites.Load())
@@ -492,7 +509,7 @@ func TestArretPropre(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		io.WriteString(w, "fini")
 	})
-	r := Nouveau(site, service) // délais normaux : 60 s d'inactivité permises
+	r := Nouveau(map[string]Site{hote: devant(service)}) // délais normaux : 60 s d'inactivité permises
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	ctx, fin := context.WithCancel(context.Background())
 	fini := make(chan error, 1)
@@ -515,5 +532,90 @@ func TestArretPropre(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Error("portier ne s'arrête pas")
+	}
+}
+
+// Deux sites derrière le même port : chacun reçoit ses requêtes, avec ses propres limites.
+func TestPlusieursSites(t *testing.T) {
+	t.Parallel()
+	a, _ := repond(t, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nA")
+	b, _ := repond(t, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nB")
+	petit := devant(b)
+	petit.CorpsMax = 3
+	portier := demarrerSites(t, map[string]Site{"a.test": devant(a), "b.test": petit})
+	// Une seule connexion : le site est choisi à chaque requête, pas une fois pour toutes.
+	requete := func(site, corps, fin string) string {
+		return fmt.Sprintf("POST / HTTP/1.1\r\nHost: %s\r\n%sContent-Length: %d\r\n\r\n%s", site, fin, len(corps), corps)
+	}
+	lu := brut(t, portier, requete("a.test", "abcd", "")+requete("b.test", "abc", "")+requete("A.TEST:80", "", "")+requete("b.test", "abcd", ""))
+	var corps []string
+	for _, partie := range strings.Split(lu, "\r\n\r\n")[1:] {
+		corps = append(corps, partie[:1])
+	}
+	if strings.Join(corps, "") != "ABA4" || !strings.Contains(lu, "HTTP/1.1 413 ") {
+		t.Errorf("%q", lu)
+	}
+}
+
+// Un site muet et plein répond 503 aux suivants, sans gêner l'autre site ; sa place se libère ensuite.
+func TestSitePlein(t *testing.T) {
+	t.Parallel()
+	recu, liberer := make(chan struct{}, 10), make(chan struct{})
+	lent, visites := serviceBrut(t, func(c net.Conn, br *bufio.Reader) {
+		http1.LireRequete(br)
+		recu <- struct{}{}
+		<-liberer
+		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	})
+	vif, _ := repond(t, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	une := devant(lent)
+	une.Simultanees, une.Attente = 1, 5*time.Second
+	portier := demarrerSites(t, map[string]Site{"lent.test": une, "vif.test": devant(vif)})
+	get := func(site string) string { return "GET / HTTP/1.1\r\nHost: " + site + "\r\nConnection: close\r\n\r\n" }
+
+	premier := ouvrir(t, portier)
+	io.WriteString(premier, get("lent.test"))
+	<-recu
+	if lu := brut(t, portier, get("lent.test")); !strings.HasPrefix(lu, "HTTP/1.1 503 Service Unavailable\r\n") {
+		t.Errorf("site plein : %q", lu)
+	}
+	if lu := brut(t, portier, get("vif.test")); !strings.HasPrefix(lu, "HTTP/1.1 200 ") {
+		t.Errorf("l'autre site : %q", lu)
+	}
+	if visites.Load() != 1 {
+		t.Errorf("le site plein a reçu %d connexions", visites.Load())
+	}
+	close(liberer)
+	io.ReadAll(premier)
+	if lu := brut(t, portier, get("lent.test")); !strings.HasPrefix(lu, "HTTP/1.1 200 ") {
+		t.Errorf("place libérée : %q", lu)
+	}
+}
+
+// Le délai de réponse est celui du site : le lent a droit à plus de temps que l'autre.
+func TestDelaisParSite(t *testing.T) {
+	t.Parallel()
+	service, _ := serviceBrut(t, func(c net.Conn, br *bufio.Reader) {
+		http1.LireRequete(br)
+		time.Sleep(700 * time.Millisecond)
+		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+	})
+	patient := devant(service)
+	patient.Attente = 5 * time.Second
+	portier := demarrerSites(t, map[string]Site{"patient.test": patient, "presse.test": devant(service)})
+	for site, code := range map[string]string{"patient.test": "200", "presse.test": "504"} {
+		if lu := brut(t, portier, "GET / HTTP/1.1\r\nHost: "+site+"\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(lu, "HTTP/1.1 "+code) {
+			t.Errorf("%s : %q, voulu %s", site, lu, code)
+		}
+	}
+	// Un service qui ne répond jamais est attendu une fois, pas deux.
+	muet, _ := serviceBrut(t, func(c net.Conn, br *bufio.Reader) { io.Copy(io.Discard, br) })
+	seconde := devant(muet)
+	seconde.Attente = time.Second
+	portier = demarrerSites(t, map[string]Site{"muet.test": seconde})
+	depart := time.Now()
+	brut(t, portier, "GET / HTTP/1.1\r\nHost: muet.test\r\n\r\n")
+	if d := time.Since(depart); d < 900*time.Millisecond || d > 1700*time.Millisecond {
+		t.Errorf("service muet : %v d'attente au lieu d'une seconde", d)
 	}
 }
