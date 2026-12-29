@@ -1,3 +1,33 @@
 # portier
 
-Un reverse proxy en Go, écrit à la main pour comprendre ce que fait Caddy. En construction : première version sur la branche `v0.0`.
+[![ci](https://github.com/PiotrGc/portier/actions/workflows/ci.yml/badge.svg)](https://github.com/PiotrGc/portier/actions/workflows/ci.yml)
+
+Un reverse proxy en Go, écrit à la main pour comprendre ce que fait Caddy. Il reçoit les requêtes, vérifie le nom de site demandé et les passe au bon service. HTTP est lu et écrit directement sur la socket, sans `net/http` : seuls les tests s'en servent, comme avis indépendant.
+
+```sh
+bash scripts/go.sh go build -o portier .     # Go tourne dans une image épinglée, rien à installer
+./portier -hote notes.localhost -vers 127.0.0.1:9000
+curl http://notes.localhost:8080/            # les noms en .localhost mènent toujours à ce PC
+```
+
+## Les défenses
+
+- **Contrebande de requêtes** : tout ce qui peut se lire de deux façons est refusé (`Content-Length` avec `Transfer-Encoding`, longueurs répétées, fins de ligne inexactes, deux `Host`…). Rien n'est « réparé ».
+- **Fausses identités** : `X-Forwarded-*`, `Forwarded` et `X-Real-IP` du client sont effacés, même écrits avec des `_`, puis réécrits par portier.
+- **En-têtes de saut** : `Connection` et tout ce qu'il nomme, `Upgrade`, `TE`, `Proxy-*`… s'arrêtent à portier, dans les deux sens.
+- **Destinations** : elles viennent des options, jamais du client. Un hôte inconnu reçoit un 421, sans que le service soit contacté.
+- **Temps et taille bornés** : 32 Ko d'en-têtes, 10 Mo de corps, 256 clients, et un délai à chaque étape, pour le client comme pour le service.
+- **Service menteur** : une connexion neuve par requête. Des octets en trop sont jetés ; un corps trop court se voit chez le client.
+- **Erreurs muettes** : le client voit « 502 Bad Gateway », la cause reste dans le journal.
+- **Écoute locale** : `127.0.0.1` seulement, sans option pour faire autrement.
+
+## Vérifier
+
+```sh
+bash scripts/verifier.sh                         # format, vet, tests avec -race, Semgrep, Gitleaks
+bash scripts/go.sh bash scripts/mutations.sh     # casse chaque règle exprès : un test doit s'en apercevoir
+```
+
+## Limites
+
+Pas de HTTPS, de HTTP/2, de HTTP/1.0 côté client ni de WebSocket. Une connexion est ouverte vers le service à chaque requête, ce qui est plus lent qu'une réserve de connexions. Le journal ne note que les erreurs.

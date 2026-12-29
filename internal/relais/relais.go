@@ -1,0 +1,346 @@
+// Package relais reçoit les clients, choisit le service, et recopie la requête puis la réponse.
+// Utilisé par : main.go. La lecture de HTTP est dans internal/http1, les en-têtes dans entetes.go.
+//
+// Une goroutine par client, plus une par corps de requête : le service peut répondre avant d'avoir tout reçu.
+// Chaque attente a une fin (voir delais) : ni un client ni un service muet ne peut garder une place pour toujours.
+package relais
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/PiotrGc/portier/internal/http1"
+)
+
+// delais : combien de temps portier attend, à chaque étape.
+type delais struct {
+	inactif   time.Duration // client connecté qui ne demande rien
+	tete      time.Duration // client qui envoie sa première ligne et ses en-têtes
+	corps     time.Duration // client qui envoie son corps, du début à la fin
+	pause     time.Duration // client qui s'arrête au milieu, ou qui ne lit plus
+	connexion time.Duration // service à joindre
+	attente   time.Duration // service qui prépare sa réponse, une fois la requête reçue
+	silence   time.Duration // service qui s'arrête au milieu de sa réponse
+	arret     time.Duration // requêtes en cours quand portier s'arrête
+}
+
+var delaisNormaux = delais{
+	inactif: 60 * time.Second, tete: 10 * time.Second, corps: 5 * time.Minute, pause: 30 * time.Second,
+	connexion: 2 * time.Second, attente: 30 * time.Second, silence: 60 * time.Second, arret: 10 * time.Second,
+}
+
+const (
+	maxConnexions = 256      // clients en même temps ; les suivants attendent dans la file du système
+	corpsMax      = 10 << 20 // 10 Mo par requête
+)
+
+// Relais envoie les requêtes pour Hote au service Vers (« 127.0.0.1:9000 »).
+type Relais struct {
+	Hote, Vers string
+	delais     delais
+	places     int
+	corpsMax   int64
+}
+
+// Nouveau prépare un relais vers un seul service, avec les limites normales.
+func Nouveau(hote, vers string) *Relais {
+	return &Relais{Hote: hote, Vers: vers, delais: delaisNormaux, places: maxConnexions, corpsMax: corpsMax}
+}
+
+// Servir accepte les clients jusqu'à la fin de ctx, puis laisse un court délai aux requêtes en cours.
+func (r *Relais) Servir(ctx context.Context, l net.Listener) error {
+	// AfterFunc : fermer l'écoute dès que ctx se termine, ce qui débloque Accept.
+	defer context.AfterFunc(ctx, func() { l.Close() })()
+	// Un canal à places limitées sert de compteur : y écrire prend une place, y lire la rend.
+	places := make(chan struct{}, r.places)
+	var enCours sync.WaitGroup
+	for ctx.Err() == nil {
+		select {
+		case places <- struct{}{}:
+		case <-ctx.Done():
+			continue
+		}
+		c, err := l.Accept()
+		if err != nil {
+			<-places
+			if errors.Is(err, net.ErrClosed) && ctx.Err() == nil {
+				return err
+			}
+			// Le plus souvent : plus de fichiers disponibles. Une pause, sinon la boucle prendrait tout le processeur.
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		enCours.Go(func() {
+			defer func() { <-places }()
+			r.client(ctx, c.(*net.TCPConn))
+		})
+	}
+	fini := make(chan struct{})
+	go func() { enCours.Wait(); close(fini) }()
+	select {
+	case <-fini:
+	case <-time.After(r.delais.arret):
+	}
+	return nil
+}
+
+// client traite les requêtes d'une connexion, l'une après l'autre (keep-alive).
+func (r *Relais) client(ctx context.Context, c *net.TCPConn) {
+	defer c.Close()
+	defer secours()
+	br := bufio.NewReader(c)
+	for ctx.Err() == nil {
+		// Attendre le premier octet sans le consommer. Si portier s'arrête pendant ce temps, l'attente est coupée.
+		c.SetReadDeadline(time.Now().Add(r.delais.inactif))
+		annuler := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })
+		_, err := br.Peek(1)
+		annuler()
+		if err != nil {
+			return
+		}
+		c.SetReadDeadline(time.Now().Add(r.delais.tete))
+		if !r.echange(c, br) {
+			finir(c)
+			return
+		}
+	}
+}
+
+// secours empêche un bug sur une requête d'arrêter tout le programme.
+func secours() {
+	if p := recover(); p != nil {
+		log.Printf("panique : %v", p)
+	}
+}
+
+// finir ferme sans perdre la dernière réponse. Fermer d'un coup alors que le client envoie encore ferait jeter la
+// réponse par son système. On annonce donc « j'ai fini d'écrire », puis on lit dans le vide, une seconde au plus.
+func finir(c *net.TCPConn) {
+	c.CloseWrite()
+	c.SetReadDeadline(time.Time{})
+	defer time.AfterFunc(time.Second, func() { c.Close() }).Stop()
+	io.CopyN(io.Discard, c, 256<<10)
+}
+
+// bilan de l'envoi du corps : lire = la faute vient du client, ecrire = le service n'en veut plus.
+type bilan struct{ lire, ecrire error }
+
+// echange relaie une requête et sa réponse. Rend vrai si la connexion du client peut servir à la requête suivante.
+func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
+	d := r.delais
+	req, err := http1.LireRequete(br)
+	if err != nil {
+		return r.refuser(c, req, codeClient(err), err)
+	}
+	// Tous les refus possibles d'abord : le service ne voit jamais une requête refusée.
+	if nomHote(req.Hote) != r.Hote {
+		return r.refuser(c, req, 421, errors.New("hôte inconnu"))
+	}
+	if req.Corps > r.corpsMax {
+		return r.refuser(c, req, 413, errors.New("corps trop grand"))
+	}
+	attendu := req.Entetes.Valeurs("Expect")
+	if len(attendu) > 0 && (len(attendu) > 1 || !strings.EqualFold(attendu[0], "100-continue")) {
+		return r.refuser(c, req, 417, errors.New("en-tête Expect inconnu"))
+	}
+
+	// Une connexion neuve par requête, fermée à la fin. shortcut: une réserve de connexions irait plus vite, à faire
+	// si la mesure le demande. Avantage d'ici là : un service qui envoie trop d'octets ne salit pas la réponse d'après.
+	service, err := net.DialTimeout("tcp", r.Vers, d.connexion)
+	if err != nil {
+		return r.refuser(c, req, 502, err)
+	}
+	defer service.Close()
+	ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+	service.SetWriteDeadline(time.Now().Add(d.pause))
+	if err := http1.EcrireTete(service, req.Methode+" "+req.Cible+" HTTP/1.1", versService(req, ip)); err != nil {
+		return r.refuser(c, req, 502, err)
+	}
+
+	// Le corps part dans une autre goroutine, pour lire la réponse même si elle arrive avant la fin de l'envoi.
+	// Le délai de réponse ne commence qu'une fois le corps parti. sync.Once : soit l'envoi se termine et règle ce
+	// délai, soit la réponse est déjà là et plus personne ne doit y toucher, jamais les deux.
+	var delaiReponse sync.Once
+	envoi := make(chan bilan, 1)
+	if req.Corps == 0 {
+		service.SetReadDeadline(time.Now().Add(d.attente))
+		envoi <- bilan{}
+	} else {
+		service.SetReadDeadline(time.Now().Add(d.corps + d.attente))
+		if len(attendu) > 0 {
+			// Le client demande la permission avant d'envoyer un gros corps. Les contrôles sont passés : on dit oui.
+			c.SetWriteDeadline(time.Now().Add(d.pause))
+			io.WriteString(c, "HTTP/1.1 100 Continue\r\n\r\n")
+		}
+		go func() {
+			defer secours()
+			b := r.envoyer(service, c, br, req.Corps)
+			delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(d.attente)) })
+			envoi <- b
+			if b.lire != nil {
+				service.Close() // la requête est perdue : débloquer tout de suite la lecture de la réponse
+			}
+		}()
+	}
+
+	retour := bufio.NewReader(service)
+	retour.Peek(1) // une erreur ici se retrouve dans LireReponse
+	delaiReponse.Do(func() {})
+	service.SetReadDeadline(time.Now().Add(d.attente))
+	rep, err := http1.LireReponse(retour, req.Methode)
+	if err != nil {
+		// Si c'est le corps du client qui a tout arrêté, la faute est à lui : 400, 408 ou 413, pas 502.
+		select {
+		case b := <-envoi:
+			if b.lire != nil {
+				return r.refuser(c, req, codeClient(b.lire), b.lire)
+			}
+		default:
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return r.refuser(c, req, 504, err)
+		}
+		return r.refuser(c, req, 502, err)
+	}
+
+	fermer := slices.Contains(options(req.Entetes), "close")
+	c.SetWriteDeadline(time.Now().Add(d.pause))
+	if http1.EcrireTete(c, fmt.Sprintf("HTTP/1.1 %d %s", rep.Code, rep.Raison), versClient(rep, fermer)) != nil {
+		return false
+	}
+	if !rep.SansCorps {
+		var dst io.Writer = c
+		if rep.Corps < 0 {
+			dst = http1.EcrivainMorceaux{W: c}
+		}
+		errLire, errEcrire := copier(dst, http1.Corps(retour, rep.Corps),
+			func() { service.SetReadDeadline(time.Now().Add(d.silence)) },
+			func() { c.SetWriteDeadline(time.Now().Add(d.pause)) })
+		if errLire != nil {
+			// Trop tard pour un code d'erreur : la tête est partie. Fermer avant la fin annoncée est le seul signal
+			// qui reste, et le client voit bien que le corps est incomplet.
+			log.Printf("%s %q : réponse coupée, %v", ip, req.Hote, errLire)
+		}
+		if errLire != nil || errEcrire != nil {
+			return false
+		}
+		if rep.Corps < 0 {
+			if _, err := io.WriteString(c, http1.FinMorceaux); err != nil {
+				return false
+			}
+		}
+	}
+	if fermer {
+		return false
+	}
+	// Garder la connexion seulement si tout le corps a été lu : sinon, ses restes seraient lus comme une requête.
+	select {
+	case b := <-envoi:
+		return b.lire == nil && b.ecrire == nil
+	case <-time.After(100 * time.Millisecond):
+		return false
+	}
+}
+
+// envoyer recopie le corps du client vers le service. n : sa taille, ou http1.Morceaux.
+func (r *Relais) envoyer(service net.Conn, c *net.TCPConn, br *bufio.Reader, n int64) bilan {
+	fin := time.Now().Add(r.delais.corps)
+	var dst io.Writer = service
+	if n < 0 {
+		dst = http1.EcrivainMorceaux{W: service}
+	}
+	errLire, errEcrire := copier(dst, &plafond{http1.Corps(br, n), r.corpsMax},
+		func() {
+			// Deux limites : une pause trop longue, et une durée totale (un octet de temps en temps ne suffit pas).
+			limite := time.Now().Add(r.delais.pause)
+			if fin.Before(limite) {
+				limite = fin
+			}
+			c.SetReadDeadline(limite)
+		},
+		func() { service.SetWriteDeadline(time.Now().Add(r.delais.pause)) })
+	if errLire == nil && errEcrire == nil && n < 0 {
+		_, errEcrire = io.WriteString(service, http1.FinMorceaux)
+	}
+	return bilan{errLire, errEcrire}
+}
+
+// copier recopie src dans dst, au fur et à mesure : rien n'attend dans un tampon (les notifications en direct en ont
+// besoin). io.Copy ne dirait pas de quel côté vient l'erreur, ni ne laisserait régler un délai avant chaque étape.
+func copier(dst io.Writer, src io.Reader, avantLire, avantEcrire func()) (errLire, errEcrire error) {
+	tampon := make([]byte, 32<<10)
+	for {
+		avantLire()
+		n, err := src.Read(tampon)
+		if n > 0 {
+			avantEcrire()
+			if _, e := dst.Write(tampon[:n]); e != nil {
+				return nil, e
+			}
+		}
+		if err == io.EOF {
+			return nil, nil
+		}
+		if err != nil {
+			return err, nil
+		}
+	}
+}
+
+// plafond arrête un corps en morceaux trop grand : sa taille n'est pas annoncée, il faut compter.
+type plafond struct {
+	r     io.Reader
+	reste int64
+}
+
+func (p *plafond) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if p.reste -= int64(n); p.reste < 0 {
+		return 0, &http1.Erreur{Code: 413, Raison: "corps trop grand"}
+	}
+	return n, err
+}
+
+// codeClient choisit le code quand la faute vient du client : celui de l'erreur, 408 s'il est trop lent, sinon 400.
+func codeClient(err error) int {
+	var e *http1.Erreur
+	switch {
+	case errors.As(err, &e):
+		return e.Code
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return 408
+	}
+	return 400
+}
+
+// textes : les seuls mots que le client voit en cas d'erreur.
+var textes = map[int]string{
+	400: "Bad Request", 408: "Request Timeout", 413: "Content Too Large", 417: "Expectation Failed",
+	421: "Misdirected Request", 431: "Request Header Fields Too Large", 501: "Not Implemented", 502: "Bad Gateway",
+	504: "Gateway Timeout", 505: "HTTP Version Not Supported",
+}
+
+// refuser répond par un code d'erreur, et rien d'autre : la vraie cause (adresse du service, délai…) va seulement
+// dans le journal. Rend toujours faux : après une erreur, on ne sait plus où commence la requête suivante.
+func (r *Relais) refuser(c *net.TCPConn, req http1.Requete, code int, cause error) bool {
+	log.Printf("%s %q : %d, %v", c.RemoteAddr(), req.Hote, code, cause) // %q : pas de faux retour à la ligne
+	texte := fmt.Sprintf("%d %s", code, textes[code])
+	corps := texte + "\n"
+	e := http1.Entetes{{Nom: "Content-Type", Valeur: "text/plain; charset=utf-8"}, cadre(int64(len(corps))),
+		{Nom: "Connection", Valeur: "close"}}
+	c.SetWriteDeadline(time.Now().Add(r.delais.pause))
+	if http1.EcrireTete(c, "HTTP/1.1 "+texte, e) == nil && req.Methode != "HEAD" {
+		io.WriteString(c, corps)
+	}
+	return false
+}
