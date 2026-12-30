@@ -148,6 +148,7 @@ muter "cookies pas triés" $F 'e = sansCookies(e, s.SansCookies)' '' $P
 P=.
 F=config.go
 muter "cookie oublié sur un chemin" $F 'append(sous.SansCookies, s.SansCookies...)' 'append(sous.SansCookies, s.SansCookies[:0]...)' $P
+muter "mot de passe oublié sur un chemin" $F 'sous.SansBasic = sous.SansBasic || s.SansBasic' '' $P
 muter "chemin mal écrit accepté" $F 'if !debutDeChemin.MatchString(debut) {' 'if false {' $P
 muter "chemins imbriqués ignorés" $F 'if len(sous.Chemins) > 0 {' 'if false {' $P
 muter "nom de cookie pas vérifié" $F 'if !nomDeCookie.MatchString(c) {' 'if false {' $P

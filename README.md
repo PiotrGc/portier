@@ -44,7 +44,7 @@ curl http://notes.localhost:8080/            # les noms en .localhost mènent to
 | `silence_s` | pause permise au milieu d'une réponse (à monter pour des notifications en direct) | 60 |
 
 | `sans_cookies` | cookies d'un autre site du même nom, jamais transmis ; vaut aussi pour les `chemins` | aucun |
-| `sans_basic` | ne pas transmettre `Authorization: Basic …` (un jeton `Bearer` passe) | transmis |
+| `sans_basic` | ne pas transmettre `Authorization: Basic …` (un jeton `Bearer` passe) ; vaut aussi pour les `chemins` | transmis |
 | `chemins` | d'autres services selon le début du chemin, avec les mêmes clés | aucun |
 
 Un site s'écrit `nom` ou `nom:port` : le port demandé par le client compte d'abord. `/grafana` est renvoyé vers `/grafana/`.

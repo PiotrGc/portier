@@ -133,9 +133,10 @@ func lireSite(nom string, s siteJSON, ecouter string) (relais.Site, error) {
 		if len(sous.Chemins) > 0 {
 			return relais.Site{}, fmt.Errorf("%s%s, chemins : un seul niveau", nom, debut)
 		}
-		// Un cookie retiré pour le site l'est aussi pour ses chemins : l'oublier sur l'un d'eux serait une fuite.
+		// Un secret retiré pour le site l'est aussi pour ses chemins : l'oublier sur l'un d'eux serait une fuite.
 		// Le reste ne s'hérite pas : un autre service a d'autres limites.
 		sous.SansCookies = append(sous.SansCookies, s.SansCookies...)
+		sous.SansBasic = sous.SansBasic || s.SansBasic
 		if site.Chemins == nil {
 			site.Chemins = map[string]relais.Site{}
 		}

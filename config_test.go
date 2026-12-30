@@ -32,6 +32,16 @@ func TestExemple(t *testing.T) {
 	}
 }
 
+// Ce qui est retiré pour un site l'est aussi pour ses chemins, même s'ils ne le redisent pas.
+func TestSecretsRetiresSurLesChemins(t *testing.T) {
+	g, err := lireConfig(strings.NewReader(`{"ecouter": "127.0.0.1:8080", "sites": {"a.test": {"vers": "127.0.0.1:1",
+		"sans_basic": true, "sans_cookies": ["s"], "chemins": {"/x/": {"vers": "127.0.0.1:2", "sans_cookies": ["t"]}}}}}`))
+	x := g.sites["a.test"].Chemins["/x/"]
+	if err != nil || !x.SansBasic || strings.Join(x.SansCookies, " ") != "t s" {
+		t.Errorf("%+v, %v", x, err)
+	}
+}
+
 func TestConfigRefusee(t *testing.T) {
 	const ici = `{"ecouter": "127.0.0.1:8080", `
 	site := func(s string) string { return ici + `"sites": {"a.test": {` + s + `}}}` }
