@@ -15,9 +15,22 @@ curl http://notes.localhost:8080/            # les noms en .localhost mènent to
 ```json
 {
   "ecouter": "127.0.0.1:8080",
+  "voisins": ["127.0.0.1"],
   "sites": {
-    "notes.localhost": { "vers": "127.0.0.1:9000" },
-    "alertes.localhost": { "vers": "127.0.0.1:9001", "corps_max_ko": 64, "simultanees_max": 8 }
+    "notes.localhost": {
+      "vers": "127.0.0.1:9000",
+      "sans_cookies": ["__Host-session"],
+      "chemins": {
+        "/grafana/": { "vers": "127.0.0.1:9002", "sans_basic": true }
+      }
+    },
+    "alertes.localhost": {
+      "vers": "127.0.0.1:9001",
+      "corps_max_ko": 64,
+      "simultanees_max": 8,
+      "attente_s": 5,
+      "silence_s": 3600
+    }
   }
 }
 ```
@@ -30,12 +43,21 @@ curl http://notes.localhost:8080/            # les noms en .localhost mènent to
 | `attente_s` | temps du service pour commencer à répondre ; au-delà, 504 | 30 |
 | `silence_s` | pause permise au milieu d'une réponse (à monter pour des notifications en direct) | 60 |
 
+| `sans_cookies` | cookies d'un autre site du même nom, jamais transmis ; vaut aussi pour les `chemins` | aucun |
+| `sans_basic` | ne pas transmettre `Authorization: Basic …` (un jeton `Bearer` passe) | transmis |
+| `chemins` | d'autres services selon le début du chemin, avec les mêmes clés | aucun |
+
+Un site s'écrit `nom` ou `nom:port` : le port demandé par le client compte d'abord. `/grafana` est renvoyé vers `/grafana/`.
+
+`voisins` nomme les proxys placés devant portier, comme Tailscale. Eux seuls sont crus quand ils donnent l'adresse du client (`X-Forwarded-For`, la dernière seulement) et `https`. Avec `127.0.0.1`, tout programme de ce PC est cru : sans proxy devant, laisse la liste vide.
+
 Une clé inconnue, un site en double ou une valeur absurde arrête le démarrage. Un changement demande un redémarrage.
 
 ## Les défenses
 
 - **Contrebande de requêtes** : tout ce qui peut se lire de deux façons est refusé (`Content-Length` avec `Transfer-Encoding`, longueurs répétées, fins de ligne inexactes, deux `Host`…). Rien n'est « réparé ».
-- **Fausses identités** : `X-Forwarded-*`, `Forwarded` et `X-Real-IP` du client sont effacés, même écrits avec des `_`, puis réécrits par portier.
+- **Fausses identités** : `X-Forwarded-*`, `Forwarded` et `X-Real-IP` du client sont effacés, même écrits avec des `_`, puis réécrits par portier. Seul un voisin déclaré est cru.
+- **Chemins piégés** : dès qu'un site a des `chemins`, tout ce qui a deux lectures est refusé (`..`, `%2e%2e`, `%2f`, `//`, `\`, `..;`, double encodage). Portier choisit sur le chemin décodé et transmet l'original.
 - **En-têtes de saut** : `Connection` et tout ce qu'il nomme, `Upgrade`, `TE`, `Proxy-*`… s'arrêtent à portier, dans les deux sens.
 - **Destinations** : elles viennent de la configuration, jamais du client. Un hôte inconnu reçoit un 421, sans que le service soit contacté.
 - **Temps et taille bornés** : 32 Ko d'en-têtes, corps limité par site, 256 clients, et un délai à chaque étape, pour le client comme pour le service.

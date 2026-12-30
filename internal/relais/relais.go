@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -47,27 +48,27 @@ type Site struct {
 	Simultanees int           // requêtes en même temps
 	Attente     time.Duration // pour commencer à répondre, une fois la requête reçue
 	Silence     time.Duration // pause permise au milieu de la réponse
-}
 
-// site ajoute à Site le compteur de ses requêtes en cours.
-type site struct {
-	Site
-	places chan struct{}
+	SansCookies []string        // cookies d'un autre site du même nom, jamais transmis à ce service
+	SansBasic   bool            // ne pas transmettre le mot de passe du navigateur (« Authorization: Basic … »)
+	Chemins     map[string]Site // d'autres services, selon le début du chemin (« /grafana/ »)
 }
 
 // Relais choisit le service d'après le nom demandé. sites ne change plus après Nouveau : les goroutines peuvent donc
 // le lire ensemble sans verrou.
 type Relais struct {
-	sites  map[string]site
-	delais delais
-	places int
+	sites   map[string]site
+	voisins []netip.Prefix
+	delais  delais
+	places  int
 }
 
-// Nouveau prépare un relais. Les clés de sites sont des noms en minuscules, sans port.
-func Nouveau(sites map[string]Site) *Relais {
-	r := &Relais{sites: map[string]site{}, delais: delaisNormaux, places: maxClients}
+// Nouveau prépare un relais. Les clés de sites sont des noms en minuscules, avec un port ou sans. voisins : les
+// proxys placés devant portier (Tailscale), crus quand ils donnent l'adresse du client.
+func Nouveau(sites map[string]Site, voisins []netip.Prefix) *Relais {
+	r := &Relais{sites: map[string]site{}, voisins: voisins, delais: delaisNormaux, places: maxClients}
 	for nom, s := range sites {
-		r.sites[nom] = site{s, make(chan struct{}, s.Simultanees)}
+		r.sites[nom] = nouveauSite(s)
 	}
 	return r
 }
@@ -158,9 +159,16 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		return r.refuser(c, req, codeClient(err), err)
 	}
 	// Tous les refus possibles d'abord : le service ne voit jamais une requête refusée.
-	s, connu := r.sites[nomHote(req.Hote)]
+	s, connu := r.trouver(req.Hote)
 	if !connu {
 		return r.refuser(c, req, 421, errors.New("hôte inconnu"))
+	}
+	s, ailleurs, err := s.choisir(req.Cible)
+	if err != nil {
+		return r.refuser(c, req, 400, err)
+	}
+	if ailleurs != "" {
+		return r.repondre(c, req, 307, http1.Entete{Nom: "Location", Valeur: ailleurs})
 	}
 	if req.Corps > s.CorpsMax {
 		return r.refuser(c, req, 413, errors.New("corps trop grand"))
@@ -186,9 +194,9 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		return r.refuser(c, req, 502, err)
 	}
 	defer service.Close()
-	ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+	ip, proto := r.origine(c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap(), req.Entetes)
 	service.SetWriteDeadline(time.Now().Add(d.pause))
-	if err := http1.EcrireTete(service, req.Methode+" "+req.Cible+" HTTP/1.1", versService(req, ip)); err != nil {
+	if err := http1.EcrireTete(service, req.Methode+" "+req.Cible+" HTTP/1.1", versService(req, s.Site, ip, proto)); err != nil {
 		return r.refuser(c, req, 502, err)
 	}
 
@@ -376,6 +384,7 @@ func codeClient(err error) int {
 
 // textes : les seuls mots que le client voit en cas d'erreur.
 var textes = map[int]string{
+	307: "Temporary Redirect",
 	400: "Bad Request", 408: "Request Timeout", 413: "Content Too Large", 417: "Expectation Failed",
 	421: "Misdirected Request", 431: "Request Header Fields Too Large", 501: "Not Implemented", 502: "Bad Gateway",
 	503: "Service Unavailable", 504: "Gateway Timeout", 505: "HTTP Version Not Supported",
@@ -385,10 +394,16 @@ var textes = map[int]string{
 // dans le journal. Rend toujours faux : après une erreur, on ne sait plus où commence la requête suivante.
 func (r *Relais) refuser(c *net.TCPConn, req http1.Requete, code int, cause error) bool {
 	log.Printf("%s %q : %d, %v", c.RemoteAddr(), req.Hote, code, cause) // %q : pas de faux retour à la ligne
+	return r.repondre(c, req, code)
+}
+
+// repondre envoie une réponse écrite par portier lui-même, puis fait fermer la connexion (rend toujours faux).
+func (r *Relais) repondre(c *net.TCPConn, req http1.Requete, code int, enPlus ...http1.Entete) bool {
 	texte := fmt.Sprintf("%d %s", code, textes[code])
 	corps := texte + "\n"
 	e := http1.Entetes{{Nom: "Content-Type", Valeur: "text/plain; charset=utf-8"}, cadre(int64(len(corps))),
 		{Nom: "Connection", Valeur: "close"}}
+	e = append(e, enPlus...)
 	c.SetWriteDeadline(time.Now().Add(r.delais.pause))
 	if http1.EcrireTete(c, "HTTP/1.1 "+texte, e) == nil && req.Methode != "HEAD" {
 		io.WriteString(c, corps)

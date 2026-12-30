@@ -1,7 +1,14 @@
 {
   "ecouter": "127.0.0.1:8080",
+  "voisins": ["127.0.0.1"],
   "sites": {
-    "notes.localhost": { "vers": "127.0.0.1:9000" },
+    "notes.localhost": {
+      "vers": "127.0.0.1:9000",
+      "sans_cookies": ["__Host-session"],
+      "chemins": {
+        "/grafana/": { "vers": "127.0.0.1:9002", "sans_basic": true }
+      }
+    },
     "alertes.localhost": {
       "vers": "127.0.0.1:9001",
       "corps_max_ko": 64,

@@ -16,7 +16,7 @@ import (
 )
 
 // version est affichée par « portier -version ». Elle suit les versions du plan (V0.1 → 0.1.0).
-const version = "0.1.1"
+const version = "0.2.0"
 
 func main() {
 	voir := flag.Bool("version", false, "affiche la version et quitte")
@@ -42,17 +42,17 @@ func lancer(chemin string) error {
 	if err != nil {
 		return err
 	}
-	ecouter, sites, err := lireConfig(f)
+	g, err := lireConfig(f)
 	f.Close()
 	if err != nil {
 		return fmt.Errorf("%s : %w", chemin, err)
 	}
 	ctx, fin := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer fin()
-	l, err := net.Listen("tcp", ecouter)
+	l, err := net.Listen("tcp", g.ecouter)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "portier %s : écoute sur %s, %d site(s)\n", version, l.Addr(), len(sites))
-	return relais.Nouveau(sites).Servir(ctx, l)
+	fmt.Fprintf(os.Stderr, "portier %s : écoute sur %s, %d site(s)\n", version, l.Addr(), len(g.sites))
+	return relais.Nouveau(g.sites, g.voisins).Servir(ctx, l)
 }

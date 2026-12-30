@@ -71,8 +71,6 @@ muter "X-Forwarded du client cru" $F 'strings.HasPrefix(c, "x-forwarded-")' 'fal
 muter "Forwarded du client cru" $F 'c == "forwarded"' 'false' $P
 muter "X-Real-IP du client cru" $F 'c == "x-real-ip"' 'false' $P
 muter "tirets bas pas reconnus" $F 'strings.ReplaceAll(strings.ToLower(nom), "_", "-")' 'strings.ToLower(nom)' $P
-muter "faux port accepté" $F 'avecPort && err != nil' 'avecPort && err == nil && false' $P
-muter "majuscules dans Host refusées" $F 'return strings.ToLower(nom)' 'return nom' $P
 F=internal/relais/relais.go
 muter "hôte inconnu accepté" $F 'if !connu {' 'if !connu && s.Vers == "x" {' $P
 muter "corps annoncé trop grand" $F 'if req.Corps > s.CorpsMax {' 'if false {' $P
@@ -86,7 +84,7 @@ muter "refus du corps retardé" $F 'if b.lire != nil || b.ecrire == nil' 'if b.e
 muter "réponse coupée finie proprement" $F 'if errLire != nil || errEcrire != nil {' 'if errEcrire != nil {' $P
 muter "restes du corps lus comme une requête" $F 'if b.lire != nil || b.ecrire != nil {' 'if b.lire != nil && b.ecrire != nil {' $P
 muter "connexion gardée sans attendre la fin du corps" $F 'case <-time.After(100 * time.Millisecond):' 'case <-time.After(0): return true' $P
-muter "cause envoyée au client" $F 'corps := texte + "\n"' 'corps := texte + cause.Error() + "\n"' $P
+muter "cause envoyée au client" $F 'return r.repondre(c, req, code)' 'return r.repondre(c, req, code, http1.Entete{Nom: "X-Cause", Valeur: cause.Error()})' $P
 muter "Expect inconnu accepté" $F 'return r.refuser(c, req, 417,' '_ = append([]any{}, 417,' $P
 muter "clients sans limite" $F 'make(chan struct{}, r.places)' 'make(chan struct{}, 100*r.places)' $P
 muter "client inactif retarde l'arrêt" $F 'annuler := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })' 'annuler := func() {}' $P
@@ -96,7 +94,7 @@ muter "écoute sur tout le réseau" config.go '!a.Addr().IsLoopback()' '!a.IsVal
 partie=V0.1
 P=./internal/relais/
 F=internal/relais/relais.go
-muter "site sans limite de requêtes" $F 'make(chan struct{}, s.Simultanees)' 'make(chan struct{}, 100*s.Simultanees)' $P
+muter "site sans limite de requêtes" internal/relais/route.go 'make(chan struct{}, s.Simultanees)' 'make(chan struct{}, 100*s.Simultanees)' $P
 muter "place jamais rendue" $F 'defer func() { <-s.places }()' '' $P
 muter "limite de corps du site ignorée (morceaux)" $F '&plafond{http1.Corps(br, n), max}' '&plafond{http1.Corps(br, n), 1<<40}' $P
 muter "délai du site ignoré" $F 'delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(s.Attente)) })' 'delaiReponse.Do(func() { service.SetReadDeadline(time.Now().Add(d.pause)) })' $P
@@ -112,10 +110,47 @@ muter "aucun site accepté" $F 'if len(f.Sites) == 0 {' 'if false {' $P
 muter "nom de site pas vérifié" $F 'if !nomDeSite.MatchString(nom) {' 'if false {' $P
 muter "port zéro accepté" $F '|| n == 0' '|| n == 70000' $P
 muter "service sans adresse accepté" $F ' || hote == ""' ' || hote == "x"' $P
-muter "portier vers lui-même" $F 'if s.Vers == f.Ecouter {' 'if false {' $P
+muter "portier vers lui-même" $F 'if s.Vers == ecouter {' 'if false {' $P
 muter "limites négatives acceptées" $F '*x.valeur < 0 || ' '' $P
 muter "limites énormes acceptées" $F ' || *x.valeur > x.max' '' $P
 muter "Ko pris pour des octets" $F 'int64(s.CorpsMaxKo) << 10' 'int64(s.CorpsMaxKo)' $P
+
+# ---------- V0.2 : chemins, cookies, voisin de confiance ----------
+partie=V0.2
+P=./internal/relais/
+F=internal/relais/route.go
+muter "faux port accepté" $F 'avecPort && err != nil' 'avecPort && err == nil && false' $P
+muter "majuscules dans Host refusées" $F 'hote = strings.ToLower(hote)' '_ = strings.ToLower(hote)' $P
+muter "port du site ignoré" $F 'r.sites[hote]; ok {' 'r.sites[hote]; ok && false {' $P
+muter "chemin court essayé d'abord" $F 'return len(b.debut) - len(a.debut)' 'return len(a.debut) - len(b.debut)' $P
+muter "choix sur le chemin brut" $F 'strings.HasPrefix(lu, c.debut)' 'strings.HasPrefix(brut, c.debut)' $P
+muter "chemin ambigu accepté" $F 'lu, err := cheminSur(brut)' 'lu, err := brut, error(nil)' $P
+muter "barre cachée acceptée" $F 'strings.Contains(strings.ToLower(brut), "%2f") || ' '' $P
+muter "antislash accepté" $F 'strings.Contains(lu, `\`) || ' '' $P
+muter "double barre acceptée" $F ' || strings.Contains(lu, "//")' '' $P
+muter "double encodage accepté" $F 'if strings.Contains(deuxFois, x) {' 'if strings.Contains(deuxFois, x) && x == "" {' $P
+muter "point-virgule pas coupé" $F 'partie, _, _ = strings.Cut(partie, ";")' '' $P
+muter "point seul accepté" $F 'partie == "." || ' '' $P
+muter "deux points acceptés" $F ' || partie == ".."' '' $P
+muter "contrôle encodé accepté" $F "if c < ' ' || c == 0x7f {" "if c < ' ' && c == 0x7f {" $P
+muter "question perdue au renvoi" $F 'question = "?" + question' '_ = question' $P
+F=internal/relais/entetes.go
+muter "tout le monde est un voisin" $F 'return p.Contains(connecte)' 'return true' $P
+muter "première adresse crue" $F 'dernier[strings.LastIndex(dernier, ",")+1:]' 'strings.Split(dernier, ",")[0]' $P
+muter "premier en-tête cru" $F 'v[len(v)-1]' 'v[0]' $P
+muter "zone acceptée" $F ' && a.Zone() == ""' '' $P
+muter "proto quelconque transmis" $F 'len(v) == 1 && v[0] == "https"' 'len(v) == 1' $P
+muter "mot de passe transmis" $F 's.SansBasic && c == "authorization"' 'false && c == "authorization"' $P
+muter "jeton Bearer retiré" $F 'return strings.EqualFold(genre, "Basic")' 'return genre != ""' $P
+muter "Basic en majuscules seulement" $F 'strings.EqualFold(genre, "Basic")' 'genre == "Basic"' $P
+muter "cookie avec espace transmis" $F 'slices.Contains(noms, strings.TrimSpace(nom))' 'slices.Contains(noms, nom)' $P
+muter "cookies pas triés" $F 'e = sansCookies(e, s.SansCookies)' '' $P
+P=.
+F=config.go
+muter "cookie oublié sur un chemin" $F 'append(sous.SansCookies, s.SansCookies...)' 'append(sous.SansCookies, s.SansCookies[:0]...)' $P
+muter "chemin mal écrit accepté" $F 'if !debutDeChemin.MatchString(debut) {' 'if false {' $P
+muter "chemins imbriqués ignorés" $F 'if len(sous.Chemins) > 0 {' 'if false {' $P
+muter "nom de cookie pas vérifié" $F 'if !nomDeCookie.MatchString(c) {' 'if false {' $P
 
 wait
 cat "$dossier"/*.verdict

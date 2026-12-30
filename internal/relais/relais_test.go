@@ -54,7 +54,7 @@ func demarrer(t *testing.T, vers string, regler ...func(*Relais)) string {
 
 func demarrerSites(t *testing.T, sites map[string]Site, regler ...func(*Relais)) string {
 	t.Helper()
-	r := Nouveau(sites)
+	r := Nouveau(sites, nil)
 	r.delais = courts
 	for _, f := range regler {
 		f(r)
@@ -509,7 +509,7 @@ func TestArretPropre(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		io.WriteString(w, "fini")
 	})
-	r := Nouveau(map[string]Site{hote: devant(service)}) // délais normaux : 60 s d'inactivité permises
+	r := Nouveau(map[string]Site{hote: devant(service)}, nil) // délais normaux : 60 s d'inactivité permises
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	ctx, fin := context.WithCancel(context.Background())
 	fini := make(chan error, 1)

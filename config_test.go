@@ -2,7 +2,9 @@
 package main
 
 import (
+	"net/netip"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +18,17 @@ func TestExemple(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	ecouter, sites, err := lireConfig(f)
-	normal := relais.Site{Vers: "127.0.0.1:9000", CorpsMax: 10 << 20, Simultanees: 64, Attente: 30 * time.Second, Silence: time.Minute}
+	g, err := lireConfig(f)
+	normal := relais.Site{Vers: "127.0.0.1:9000", CorpsMax: 10 << 20, Simultanees: 64, Attente: 30 * time.Second, Silence: time.Minute,
+		SansCookies: []string{"__Host-session"}}
+	grafana := normal // le cookie retiré du site l'est aussi du chemin
+	grafana.Vers, grafana.SansBasic = "127.0.0.1:9002", true
+	normal.Chemins = map[string]relais.Site{"/grafana/": grafana}
 	regle := relais.Site{Vers: "127.0.0.1:9001", CorpsMax: 64 << 10, Simultanees: 8, Attente: 5 * time.Second, Silence: time.Hour}
-	if err != nil || ecouter != "127.0.0.1:8080" || len(sites) != 2 || sites["notes.localhost"] != normal || sites["alertes.localhost"] != regle {
-		t.Errorf("%q, %+v, %v", ecouter, sites, err)
+	voulu := reglages{"127.0.0.1:8080", []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+		map[string]relais.Site{"notes.localhost": normal, "alertes.localhost": regle}}
+	if err != nil || !reflect.DeepEqual(g, voulu) {
+		t.Errorf("%+v, %v\nvoulu %+v", g, err, voulu)
 	}
 }
 
@@ -39,9 +47,18 @@ func TestConfigRefusee(t *testing.T) {
 		{site(`"vers": "127.0.0.1:9000"`) + "x", "x"},
 		{ici + `"sites": {"a.test": {"vers": "127.0.0.1:1"}, "a.test": {"vers": "127.0.0.1:2"}}}`, "duplicate"},
 		{ici + `"sites": {"A.test": {"vers": "127.0.0.1:1"}}}`, "minuscules"},
-		{ici + `"sites": {"a.test:80": {"vers": "127.0.0.1:1"}}}`, "minuscules"},
+		{ici + `"sites": {"a.test:http": {"vers": "127.0.0.1:1"}}}`, "minuscules"},
 		{ici + `"sites": {"": {"vers": "127.0.0.1:1"}}}`, "minuscules"},
 		{site(``), "vers"},
+		{ici + `"voisins": ["10.0.0.0/8"], "sites": {"a.test": {"vers": "127.0.0.1:1"}}}`, "voisins"},
+		{ici + `"voisins": ["localhost"], "sites": {"a.test": {"vers": "127.0.0.1:1"}}}`, "voisins"},
+		{site(`"vers": "127.0.0.1:1", "sans_cookies": ["a=b"]`), "sans_cookies"},
+		{site(`"vers": "127.0.0.1:1", "chemins": {"/x": {"vers": "127.0.0.1:2"}}`), "barre"},
+		{site(`"vers": "127.0.0.1:1", "chemins": {"/": {"vers": "127.0.0.1:2"}}`), "barre"},
+		{site(`"vers": "127.0.0.1:1", "chemins": {"//x/": {"vers": "127.0.0.1:2"}}`), "barre"},
+		{site(`"vers": "127.0.0.1:1", "chemins": {"/../": {"vers": "127.0.0.1:2"}}`), "barre"},
+		{site(`"vers": "127.0.0.1:1", "chemins": {"/x/": {"vers": "127.0.0.1:8080"}}`), "a.test/x/, vers : portier"},
+		{site(`"vers": "127.0.0.1:1", "chemins": {"/x/": {"vers": "127.0.0.1:2", "chemins": {"/y/": {"vers": "127.0.0.1:3"}}}}`), "un seul niveau"},
 		{site(`"vers": "127.0.0.1"`), "vers"},
 		{site(`"vers": ":9000"`), "vers"},
 		{site(`"vers": "127.0.0.1:0"`), "vers"},
@@ -53,7 +70,7 @@ func TestConfigRefusee(t *testing.T) {
 		{site(`"vers": "127.0.0.1:9000", "silence_s": 86401`), "silence_s"},
 	}
 	for _, c := range cas {
-		if _, _, err := lireConfig(strings.NewReader(c.texte)); err == nil || !strings.Contains(err.Error(), c.voulu) {
+		if _, err := lireConfig(strings.NewReader(c.texte)); err == nil || !strings.Contains(err.Error(), c.voulu) {
 			t.Errorf("%s\n  %v, voulu %q", c.texte, err, c.voulu)
 		}
 	}
