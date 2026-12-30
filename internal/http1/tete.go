@@ -72,7 +72,8 @@ type Reponse struct {
 }
 
 // LireRequete lit la tête d'une requête et refuse tout ce qui est ambigu. Le corps reste à lire dans br.
-// Rend une *Erreur si la requête est mauvaise, sinon l'erreur du réseau telle quelle.
+// Rend une *Erreur si la requête est mauvaise, sinon l'erreur du réseau telle quelle. Avec une erreur, la requête rendue
+// contient ce qui a pu être lu : bon pour le journal, jamais à transmettre.
 func LireRequete(br *bufio.Reader) (Requete, error) {
 	reste := TailleTete
 	ligne, err := lireLigne(br, &reste)
@@ -92,21 +93,21 @@ func LireRequete(br *bufio.Reader) (Requete, error) {
 	if p[0] == "CONNECT" {
 		return Requete{}, &Erreur{501, "CONNECT refusé"}
 	}
-	if !cibleValide(p[0], p[1]) {
-		return Requete{}, &Erreur{400, "cible mal formée"}
-	}
 	r := Requete{Methode: p[0], Cible: p[1]}
+	if !cibleValide(p[0], p[1]) {
+		return r, &Erreur{400, "cible mal formée"}
+	}
 	if r.Entetes, err = lireEntetes(br, &reste); err != nil {
-		return Requete{}, err
+		return r, err
 	}
 	// Deux Host : portier choisirait un site, et le service un autre.
 	hotes := r.Entetes.Valeurs("Host")
 	if len(hotes) != 1 {
-		return Requete{}, &Erreur{400, "il faut exactement un en-tête Host"}
+		return r, &Erreur{400, "il faut exactement un en-tête Host"}
 	}
 	r.Hote = hotes[0]
 	if r.Corps, err = longueur(r.Entetes); err != nil {
-		return Requete{}, err
+		return r, err
 	}
 	if r.Corps == JusquaFermeture {
 		r.Corps = 0 // une requête sans longueur n'a pas de corps (RFC 9112 §6.3)

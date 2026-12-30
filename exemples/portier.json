@@ -1,6 +1,8 @@
 {
   "ecouter": "127.0.0.1:8080",
   "voisins": ["127.0.0.1"],
+  "journal": "acces.log",
+  "metriques": "127.0.0.1:9180",
   "sites": {
     "notes.localhost": {
       "vers": "127.0.0.1:9000",

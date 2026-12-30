@@ -1,6 +1,6 @@
 // portier : un reverse proxy écrit à la main, pour comprendre ce qui se passe entre un navigateur et un service.
 // Ce fichier lit les options, ouvre le port et s'arrête proprement. La configuration est lue dans config.go, le
-// travail est dans internal/relais.
+// travail est dans internal/relais, et ce qu'il raconte va dans journal.go et metriques.go.
 package main
 
 import (
@@ -16,7 +16,7 @@ import (
 )
 
 // version est affichée par « portier -version ». Elle suit les versions du plan (V0.1 → 0.1.0).
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	voir := flag.Bool("version", false, "affiche la version et quitte")
@@ -53,6 +53,29 @@ func lancer(chemin string) error {
 	if err != nil {
 		return err
 	}
+	r := relais.Nouveau(g.sites, g.voisins)
+	j := &journal{}
+	if g.journal != "" {
+		if j, err = ouvrirJournal(g.journal); err != nil {
+			return err
+		}
+	}
+	m := nouvellesMetriques(g.sites, j.perdues.Load)
+	r.Noter = func(a relais.Acces) {
+		m.compter(a)
+		if g.journal != "" {
+			j.noter(a)
+		}
+	}
+	if g.metriques != "" {
+		page, err := net.Listen("tcp", g.metriques)
+		if err != nil {
+			return err
+		}
+		s := m.serveur()
+		defer s.Close()
+		go s.Serve(page)
+	}
 	fmt.Fprintf(os.Stderr, "portier %s : écoute sur %s, %d site(s)\n", version, l.Addr(), len(g.sites))
-	return relais.Nouveau(g.sites, g.voisins).Servir(ctx, l)
+	return r.Servir(ctx, l)
 }

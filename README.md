@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/PiotrGc/portier/actions/workflows/ci.yml/badge.svg)](https://github.com/PiotrGc/portier/actions/workflows/ci.yml)
 
-Un reverse proxy en Go, écrit à la main pour comprendre ce que fait Caddy. Il reçoit les requêtes, vérifie le nom de site demandé et les passe au bon service. HTTP est lu et écrit directement sur la socket, sans `net/http` : seuls les tests s'en servent, comme avis indépendant.
+Un reverse proxy en Go, écrit à la main pour comprendre ce que fait Caddy. Il reçoit les requêtes, vérifie le nom de site demandé et les passe au bon service. HTTP est lu et écrit directement sur la socket, sans `net/http` : seules la page de métriques et les tests s'en servent.
 
 ```sh
 bash scripts/go.sh go build -o portier .     # Go tourne dans une image épinglée, rien à installer
@@ -16,6 +16,8 @@ curl http://notes.localhost:8080/            # les noms en .localhost mènent to
 {
   "ecouter": "127.0.0.1:8080",
   "voisins": ["127.0.0.1"],
+  "journal": "acces.log",
+  "metriques": "127.0.0.1:9180",
   "sites": {
     "notes.localhost": {
       "vers": "127.0.0.1:9000",
@@ -53,6 +55,18 @@ Un site s'écrit `nom` ou `nom:port` : le port demandé par le client compte d'a
 
 Une clé inconnue, un site en double ou une valeur absurde arrête le démarrage. Un changement demande un redémarrage.
 
+## Voir ce qui se passe
+
+`journal` nomme un fichier : une ligne JSON par requête, avec les clés du journal de Caddy, donc lisible par [sonde](https://github.com/PiotrGc/sonde) sans rien changer. Les requêtes refusées y sont aussi. Au-delà de 10 Mo, le fichier est renommé en `.1` et un neuf commence.
+
+```json
+{"level":"info","ts":1766253600.25,"logger":"http.log.access.portier","msg":"handled request","request":{"remote_ip":"127.0.0.1","client_ip":"192.0.2.9","proto":"HTTP/1.1","method":"GET","host":"notes.localhost","uri":"/a?q=REDACTED","headers":{"User-Agent":["curl/8"]}},"status":200,"size":12,"duration":0.0012}
+```
+
+Seul l'en-tête `User-Agent` est noté, et les valeurs après `?` sont cachées : aucun cookie, mot de passe ni jeton. Un secret placé dans le chemin lui-même resterait visible. Le code 499 veut dire « le client est parti avant la réponse ».
+
+`metriques` sert `/metrics` pour Prometheus, sur ce PC seulement : `portier_requetes_total{site,code}`, `portier_octets_total{site}`, `portier_requete_seconds{site}` et `portier_journal_lignes_perdues_total`. Les étiquettes viennent de la configuration, jamais d'une requête.
+
 ## Les défenses
 
 - **Contrebande de requêtes** : tout ce qui peut se lire de deux façons est refusé (`Content-Length` avec `Transfer-Encoding`, longueurs répétées, fins de ligne inexactes, deux `Host`…). Rien n'est « réparé ».
@@ -75,4 +89,4 @@ bash scripts/go.sh bash scripts/mutations.sh     # casse chaque règle exprès :
 
 ## Limites
 
-Pas de HTTPS, de HTTP/2, de HTTP/1.0 côté client ni de WebSocket. Une connexion est ouverte vers le service à chaque requête, ce qui est plus lent qu'une réserve de connexions. Le journal ne note que les erreurs.
+Pas de HTTPS, de HTTP/2, de HTTP/1.0 côté client ni de WebSocket. Une connexion est ouverte vers le service à chaque requête, ce qui est plus lent qu'une réserve de connexions.

@@ -2,3 +2,4 @@
 /portier
 .env
 *.log
+*.log.1

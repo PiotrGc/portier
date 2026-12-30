@@ -17,6 +17,7 @@ import (
 // site ajoute à Site le compteur de ses requêtes en cours, et ses chemins du plus long au plus court.
 type site struct {
 	Site
+	nom     string // « notes.localhost » ou « notes.localhost/grafana/ », pour les métriques
 	places  chan struct{}
 	chemins []chemin
 }
@@ -26,10 +27,10 @@ type chemin struct {
 	site  site
 }
 
-func nouveauSite(s Site) site {
-	n := site{Site: s, places: make(chan struct{}, s.Simultanees)}
+func nouveauSite(nom string, s Site) site {
+	n := site{Site: s, nom: nom, places: make(chan struct{}, s.Simultanees)}
 	for debut, sous := range s.Chemins {
-		n.chemins = append(n.chemins, chemin{debut, nouveauSite(sous)})
+		n.chemins = append(n.chemins, chemin{debut, nouveauSite(nom+debut, sous)})
 	}
 	// Le plus long d'abord : « /a/b/ » doit être essayé avant « /a/ ».
 	slices.SortFunc(n.chemins, func(a, b chemin) int { return len(b.debut) - len(a.debut) })

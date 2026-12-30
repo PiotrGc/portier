@@ -84,11 +84,11 @@ muter "refus du corps retardé" $F 'if b.lire != nil || b.ecrire == nil' 'if b.e
 muter "réponse coupée finie proprement" $F 'if errLire != nil || errEcrire != nil {' 'if errEcrire != nil {' $P
 muter "restes du corps lus comme une requête" $F 'if b.lire != nil || b.ecrire != nil {' 'if b.lire != nil && b.ecrire != nil {' $P
 muter "connexion gardée sans attendre la fin du corps" $F 'case <-time.After(100 * time.Millisecond):' 'case <-time.After(0): return true' $P
-muter "cause envoyée au client" $F 'return r.repondre(c, req, code)' 'return r.repondre(c, req, code, http1.Entete{Nom: "X-Cause", Valeur: cause.Error()})' $P
-muter "Expect inconnu accepté" $F 'return r.refuser(c, req, 417,' '_ = append([]any{}, 417,' $P
+muter "cause envoyée au client" $F 'return r.repondre(c, a, code)' 'return r.repondre(c, a, code, http1.Entete{Nom: "X-Cause", Valeur: cause.Error()})' $P
+muter "Expect inconnu accepté" $F 'return r.refuser(c, a, 417,' '_ = append([]any{}, 417,' $P
 muter "clients sans limite" $F 'make(chan struct{}, r.places)' 'make(chan struct{}, 100*r.places)' $P
 muter "client inactif retarde l'arrêt" $F 'annuler := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })' 'annuler := func() {}' $P
-muter "écoute sur tout le réseau" config.go '!a.Addr().IsLoopback()' '!a.IsValid()' .
+muter "écoute sur tout le réseau" config.go 'a.Addr().IsLoopback()' 'a.IsValid()' .
 
 # ---------- V0.1 : plusieurs services ----------
 partie=V0.1
@@ -152,6 +152,33 @@ muter "mot de passe oublié sur un chemin" $F 'sous.SansBasic = sous.SansBasic |
 muter "chemin mal écrit accepté" $F 'if !debutDeChemin.MatchString(debut) {' 'if false {' $P
 muter "chemins imbriqués ignorés" $F 'if len(sous.Chemins) > 0 {' 'if false {' $P
 muter "nom de cookie pas vérifié" $F 'if !nomDeCookie.MatchString(c) {' 'if false {' $P
+
+# ---------- V0.3 : journal et métriques ----------
+partie=V0.3
+P=./internal/relais/
+F=internal/relais/relais.go
+muter "client parti noté comme panne" $F 'a.Code = 499' 'a.Code = 502' $P
+muter "code du service pas noté" $F 'a.Code = rep.Code' '' $P
+muter "octets pas comptés" $F '*c.n += int64(n)' '' $P
+muter "site refusé noté sans son chemin" internal/relais/route.go 'nouveauSite(nom+debut, sous)' 'nouveauSite(nom, sous)' $P
+muter "cible refusée pas notée" internal/http1/tete.go 'return r, &Erreur{400, "cible mal formée"}' 'return Requete{}, &Erreur{400, "cible mal formée"}' $P
+P=.
+F=journal.go
+muter "valeurs de l'adresse visibles" $F 'morceaux[i] = nom + "=REDACTED"' '_ = nom' $P
+muter "morceau sans égal visible" $F 'morceaux[i] = "REDACTED"' 'morceaux[i] = m' $P
+muter "ligne énorme" $F 's[:min(len(s), maxTexte)]' 's' $P
+muter "octets non UTF-8 gardés" $F 'strings.ToValidUTF8(s[:min(len(s), maxTexte)], "\uFFFD")' 's[:min(len(s), maxTexte)]' $P
+muter "journal lisible par tous" $F '0o600' '0o644' $P
+muter "journal sans limite" $F 'if j.taille+n <= j.max {' 'if true {' $P
+muter "ligne coupée pas terminée" $F "fin[0] != '\n' {" 'false {' $P
+muter "lignes perdues pas comptées" $F 'j.perdues.Add(1)' '' $P
+muter "faux fichier accepté" $F '!info.Mode().IsRegular()' 'false' $P
+# Le verrou du journal n’est pas ici : sans lui, le test échoue une fois sur deux. C’est -race (verifier.sh) qui le garde.
+F=metriques.go
+muter "code inventé fait paniquer" $F 'min(a.Code/100, 5)' 'a.Code/100' $P
+muter "paniers pas cumulés" $F 'cumul += c.paniers[i]' 'cumul = c.paniers[i]' $P
+muter "chemin sans compteur" $F 'm.sites[nom+debut] = &compteur{}' '_ = debut' $P
+muter "métriques ouvertes au réseau" config.go '(!deCePC(f.Metriques) || f.Metriques == f.Ecouter)' 'f.Metriques == f.Ecouter' $P
 
 wait
 cat "$dossier"/*.verdict

@@ -18,9 +18,11 @@ import (
 
 // fichier et siteJSON : la forme exacte du JSON. Une valeur absente vaut zéro, donc la valeur normale.
 type fichier struct {
-	Ecouter string              `json:"ecouter"`
-	Voisins []string            `json:"voisins"`
-	Sites   map[string]siteJSON `json:"sites"`
+	Ecouter   string              `json:"ecouter"`
+	Voisins   []string            `json:"voisins"`
+	Journal   string              `json:"journal"`
+	Metriques string              `json:"metriques"`
+	Sites     map[string]siteJSON `json:"sites"`
 }
 
 type siteJSON struct {
@@ -36,9 +38,11 @@ type siteJSON struct {
 
 // reglages : la configuration vérifiée, prête à servir.
 type reglages struct {
-	ecouter string
-	voisins []netip.Prefix
-	sites   map[string]relais.Site
+	ecouter   string
+	journal   string // fichier du journal d'accès ; vide : pas de journal
+	metriques string // adresse de la page /metrics ; vide : pas de page
+	voisins   []netip.Prefix
+	sites     map[string]relais.Site
 }
 
 var (
@@ -59,14 +63,16 @@ func lireConfig(r io.Reader) (reglages, error) {
 	if err := json.UnmarshalRead(r, &f, json.RejectUnknownMembers(true)); err != nil {
 		return reglages{}, err
 	}
-	// Une IP de ce PC, jamais un nom : « localhost » dépend du DNS et de /etc/hosts.
-	if a, err := netip.ParseAddrPort(f.Ecouter); err != nil || !a.Addr().IsLoopback() {
+	if !deCePC(f.Ecouter) {
 		return reglages{}, fmt.Errorf("ecouter : seulement une adresse de ce PC, comme 127.0.0.1:8080")
+	}
+	if f.Metriques != "" && (!deCePC(f.Metriques) || f.Metriques == f.Ecouter) {
+		return reglages{}, fmt.Errorf("metriques : une autre adresse de ce PC, comme 127.0.0.1:9180")
 	}
 	if len(f.Sites) == 0 {
 		return reglages{}, fmt.Errorf("sites : il en faut au moins un")
 	}
-	g := reglages{ecouter: f.Ecouter, sites: map[string]relais.Site{}}
+	g := reglages{ecouter: f.Ecouter, journal: f.Journal, metriques: f.Metriques, sites: map[string]relais.Site{}}
 	for _, v := range f.Voisins {
 		// Des adresses exactes, pas de plage : portier n'écoute que sur ce PC, un voisin est donc un programme précis.
 		a, err := netip.ParseAddr(v)
@@ -86,6 +92,13 @@ func lireConfig(r io.Reader) (reglages, error) {
 		g.sites[nom] = site
 	}
 	return g, nil
+}
+
+// deCePC dit si une adresse n'est joignable que depuis ce PC. Une IP est exigée, jamais un nom : « localhost » dépend du
+// DNS et de /etc/hosts.
+func deCePC(adresse string) bool {
+	a, err := netip.ParseAddrPort(adresse)
+	return err == nil && a.Addr().IsLoopback()
 }
 
 // lireSite vérifie un site, ou un chemin d'un site (nom vaut alors « site/chemin/ », pour le message d'erreur).

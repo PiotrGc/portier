@@ -25,7 +25,7 @@ func TestExemple(t *testing.T) {
 	grafana.Vers, grafana.SansBasic = "127.0.0.1:9002", true
 	normal.Chemins = map[string]relais.Site{"/grafana/": grafana}
 	regle := relais.Site{Vers: "127.0.0.1:9001", CorpsMax: 64 << 10, Simultanees: 8, Attente: 5 * time.Second, Silence: time.Hour}
-	voulu := reglages{"127.0.0.1:8080", []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	voulu := reglages{"127.0.0.1:8080", "acces.log", "127.0.0.1:9180", []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 		map[string]relais.Site{"notes.localhost": normal, "alertes.localhost": regle}}
 	if err != nil || !reflect.DeepEqual(g, voulu) {
 		t.Errorf("%+v, %v\nvoulu %+v", g, err, voulu)
@@ -61,6 +61,8 @@ func TestConfigRefusee(t *testing.T) {
 		{ici + `"sites": {"": {"vers": "127.0.0.1:1"}}}`, "minuscules"},
 		{site(``), "vers"},
 		{ici + `"voisins": ["10.0.0.0/8"], "sites": {"a.test": {"vers": "127.0.0.1:1"}}}`, "voisins"},
+		{ici + `"metriques": "0.0.0.0:9180", "sites": {}}`, "metriques"},
+		{ici + `"metriques": "127.0.0.1:8080", "sites": {}}`, "metriques"},
 		{ici + `"voisins": ["localhost"], "sites": {"a.test": {"vers": "127.0.0.1:1"}}}`, "voisins"},
 		{site(`"vers": "127.0.0.1:1", "sans_cookies": ["a=b"]`), "sans_cookies"},
 		{site(`"vers": "127.0.0.1:1", "chemins": {"/x": {"vers": "127.0.0.1:2"}}`), "barre"},

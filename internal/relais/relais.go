@@ -54,21 +54,34 @@ type Site struct {
 	Chemins     map[string]Site // d'autres services, selon le début du chemin (« /grafana/ »)
 }
 
+// Acces raconte une requête finie, pour le journal et les métriques.
+type Acces struct {
+	Site             string // le site choisi, tel qu'écrit dans la configuration ; vide si aucun
+	Connecte, Client netip.Addr
+	Requete          http1.Requete // incomplète si elle était illisible
+	Code             int           // rendu au client ; 499 s'il est parti avant (la convention de nginx)
+	Taille           int64         // octets du corps rendus au client
+	Debut            time.Time     // premier octet reçu
+	Duree            time.Duration
+}
+
 // Relais choisit le service d'après le nom demandé. sites ne change plus après Nouveau : les goroutines peuvent donc
 // le lire ensemble sans verrou.
 type Relais struct {
 	sites   map[string]site
 	voisins []netip.Prefix
-	delais  delais
-	places  int
+	// Noter reçoit chaque requête finie, refusée ou non. Appelé par plusieurs goroutines à la fois. À régler avant Servir.
+	Noter  func(Acces)
+	delais delais
+	places int
 }
 
 // Nouveau prépare un relais. Les clés de sites sont des noms en minuscules, avec un port ou sans. voisins : les
 // proxys placés devant portier (Tailscale), crus quand ils donnent l'adresse du client.
 func Nouveau(sites map[string]Site, voisins []netip.Prefix) *Relais {
-	r := &Relais{sites: map[string]site{}, voisins: voisins, delais: delaisNormaux, places: maxClients}
+	r := &Relais{sites: map[string]site{}, voisins: voisins, Noter: func(Acces) {}, delais: delaisNormaux, places: maxClients}
 	for nom, s := range sites {
-		r.sites[nom] = nouveauSite(s)
+		r.sites[nom] = nouveauSite(nom, s)
 	}
 	return r
 }
@@ -125,7 +138,11 @@ func (r *Relais) client(ctx context.Context, c *net.TCPConn) {
 			return
 		}
 		c.SetReadDeadline(time.Now().Add(r.delais.tete))
-		if !r.echange(c, br) {
+		a := Acces{Debut: time.Now(), Connecte: c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()}
+		garder := r.echange(c, br, &a)
+		a.Duree = time.Since(a.Debut)
+		r.Noter(a)
+		if !garder {
 			finir(c)
 			return
 		}
@@ -151,31 +168,35 @@ func finir(c *net.TCPConn) {
 // bilan de l'envoi du corps : lire = la faute vient du client, ecrire = le service n'en veut plus.
 type bilan struct{ lire, ecrire error }
 
-// echange relaie une requête et sa réponse. Rend vrai si la connexion du client peut servir à la requête suivante.
-func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
+// echange relaie une requête et sa réponse, et remplit a au passage. Rend vrai si la connexion du client peut servir à la requête suivante.
+func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader, a *Acces) bool {
 	d := r.delais
 	req, err := http1.LireRequete(br)
+	ip, proto := r.origine(a.Connecte, req.Entetes)
+	a.Requete, a.Client = req, ip
 	if err != nil {
-		return r.refuser(c, req, codeClient(err), err)
+		return r.refuser(c, a, codeClient(err), err)
 	}
 	// Tous les refus possibles d'abord : le service ne voit jamais une requête refusée.
 	s, connu := r.trouver(req.Hote)
 	if !connu {
-		return r.refuser(c, req, 421, errors.New("hôte inconnu"))
+		return r.refuser(c, a, 421, errors.New("hôte inconnu"))
 	}
+	a.Site = s.nom
 	s, ailleurs, err := s.choisir(req.Cible)
 	if err != nil {
-		return r.refuser(c, req, 400, err)
+		return r.refuser(c, a, 400, err)
 	}
 	if ailleurs != "" {
-		return r.repondre(c, req, 307, http1.Entete{Nom: "Location", Valeur: ailleurs})
+		return r.repondre(c, a, 307, http1.Entete{Nom: "Location", Valeur: ailleurs})
 	}
+	a.Site = s.nom
 	if req.Corps > s.CorpsMax {
-		return r.refuser(c, req, 413, errors.New("corps trop grand"))
+		return r.refuser(c, a, 413, errors.New("corps trop grand"))
 	}
 	attendu := req.Entetes.Valeurs("Expect")
 	if len(attendu) > 0 && (len(attendu) > 1 || !strings.EqualFold(attendu[0], "100-continue")) {
-		return r.refuser(c, req, 417, errors.New("en-tête Expect inconnu"))
+		return r.refuser(c, a, 417, errors.New("en-tête Expect inconnu"))
 	}
 
 	// Prendre une place chez ce site, ou attendre un peu qu'une autre requête finisse. Un site lent ne peut donc pas
@@ -184,20 +205,19 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 	case s.places <- struct{}{}:
 		defer func() { <-s.places }()
 	case <-time.After(d.connexion):
-		return r.refuser(c, req, 503, errors.New("site plein"))
+		return r.refuser(c, a, 503, errors.New("site plein"))
 	}
 
 	// Une connexion neuve par requête, fermée à la fin. shortcut: une réserve de connexions irait plus vite, à faire
 	// si la mesure le demande. Avantage d'ici là : un service qui envoie trop d'octets ne salit pas la réponse d'après.
 	service, err := net.DialTimeout("tcp", s.Vers, d.connexion)
 	if err != nil {
-		return r.refuser(c, req, 502, err)
+		return r.refuser(c, a, 502, err)
 	}
 	defer service.Close()
-	ip, proto := r.origine(c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap(), req.Entetes)
 	service.SetWriteDeadline(time.Now().Add(d.pause))
 	if err := http1.EcrireTete(service, req.Methode+" "+req.Cible+" HTTP/1.1", versService(req, s.Site, ip, proto)); err != nil {
-		return r.refuser(c, req, 502, err)
+		return r.refuser(c, a, 502, err)
 	}
 
 	// Le corps part dans une autre goroutine, pour lire la réponse même si elle arrive avant la fin de l'envoi.
@@ -238,19 +258,21 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		select {
 		case b := <-envoi:
 			if b.lire != nil {
-				return r.refuser(c, req, codeClient(b.lire), b.lire)
+				return r.refuser(c, a, codeClient(b.lire), b.lire)
 			}
 		default:
 		}
 		if errors.Is(err, net.ErrClosed) {
+			a.Code = 499
 			return false // fermé par nous, parce que le client est parti : ni panne du service, ni personne à prévenir
 		}
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return r.refuser(c, req, 504, err)
+			return r.refuser(c, a, 504, err)
 		}
-		return r.refuser(c, req, 502, err)
+		return r.refuser(c, a, 502, err)
 	}
 
+	a.Code = rep.Code
 	fermer := slices.Contains(options(req.Entetes), "close")
 	c.SetWriteDeadline(time.Now().Add(d.pause))
 	if http1.EcrireTete(c, fmt.Sprintf("HTTP/1.1 %d %s", rep.Code, rep.Raison), versClient(rep, fermer)) != nil {
@@ -261,7 +283,7 @@ func (r *Relais) echange(c *net.TCPConn, br *bufio.Reader) bool {
 		if rep.Corps < 0 {
 			dst = http1.EcrivainMorceaux{W: c}
 		}
-		errLire, errEcrire := copier(dst, http1.Corps(retour, rep.Corps),
+		errLire, errEcrire := copier(&compte{dst, &a.Taille}, http1.Corps(retour, rep.Corps),
 			func() { service.SetReadDeadline(time.Now().Add(s.Silence)) },
 			func() { c.SetWriteDeadline(time.Now().Add(d.pause)) })
 		if errLire != nil && !errors.Is(errLire, net.ErrClosed) {
@@ -370,6 +392,18 @@ func (p *plafond) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// compte additionne les octets écrits.
+type compte struct {
+	w io.Writer
+	n *int64
+}
+
+func (c *compte) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	*c.n += int64(n)
+	return n, err
+}
+
 // codeClient choisit le code quand la faute vient du client : celui de l'erreur, 408 s'il est trop lent, sinon 400.
 func codeClient(err error) int {
 	var e *http1.Erreur
@@ -392,21 +426,22 @@ var textes = map[int]string{
 
 // refuser répond par un code d'erreur, et rien d'autre : la vraie cause (adresse du service, délai…) va seulement
 // dans le journal. Rend toujours faux : après une erreur, on ne sait plus où commence la requête suivante.
-func (r *Relais) refuser(c *net.TCPConn, req http1.Requete, code int, cause error) bool {
-	log.Printf("%s %q : %d, %v", c.RemoteAddr(), req.Hote, code, cause) // %q : pas de faux retour à la ligne
-	return r.repondre(c, req, code)
+func (r *Relais) refuser(c *net.TCPConn, a *Acces, code int, cause error) bool {
+	log.Printf("%s %q : %d, %v", a.Client, a.Requete.Hote, code, cause) // %q : pas de faux retour à la ligne
+	return r.repondre(c, a, code)
 }
 
 // repondre envoie une réponse écrite par portier lui-même, puis fait fermer la connexion (rend toujours faux).
-func (r *Relais) repondre(c *net.TCPConn, req http1.Requete, code int, enPlus ...http1.Entete) bool {
+func (r *Relais) repondre(c *net.TCPConn, a *Acces, code int, enPlus ...http1.Entete) bool {
+	a.Code = code
 	texte := fmt.Sprintf("%d %s", code, textes[code])
 	corps := texte + "\n"
 	e := http1.Entetes{{Nom: "Content-Type", Valeur: "text/plain; charset=utf-8"}, cadre(int64(len(corps))),
 		{Nom: "Connection", Valeur: "close"}}
 	e = append(e, enPlus...)
 	c.SetWriteDeadline(time.Now().Add(r.delais.pause))
-	if http1.EcrireTete(c, "HTTP/1.1 "+texte, e) == nil && req.Methode != "HEAD" {
-		io.WriteString(c, corps)
+	if http1.EcrireTete(c, "HTTP/1.1 "+texte, e) == nil && a.Requete.Methode != "HEAD" {
+		io.WriteString(&compte{c, &a.Taille}, corps)
 	}
 	return false
 }
