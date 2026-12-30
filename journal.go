@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,8 +63,12 @@ func court(s string) string {
 	return strings.ToValidUTF8(s[:min(len(s), maxTexte)], "\uFFFD")
 }
 
+// nomDeChamp : un nom de champ ordinaire. Plus long, ou avec d'autres signes, ce pourrait être un jeton.
+var nomDeChamp = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+
 // masquer garde les noms de « ?nom=valeur » et cache toutes les valeurs : des services acceptent un jeton dans
-// l'adresse (« ?auth=… »), et aucun nom ne le garantit. Un morceau sans « = » est caché en entier.
+// l'adresse (« ?auth=… »), et aucun nom ne le garantit. Un morceau qui n'est pas clairement un nom et sa valeur est caché
+// en entier : « ?dG9rZW4= » est un jeton en base64, pas un nom sans valeur.
 // Limite : un secret placé dans le chemin lui-même reste visible.
 func masquer(cible string) string {
 	chemin, question, avec := strings.Cut(cible, "?")
@@ -72,9 +77,9 @@ func masquer(cible string) string {
 	}
 	morceaux := strings.Split(question, "&")
 	for i, m := range morceaux {
-		nom, _, egal := strings.Cut(m, "=")
+		nom, valeur, _ := strings.Cut(m, "=")
 		switch {
-		case egal:
+		case nomDeChamp.MatchString(nom) && strings.Trim(valeur, "=") != "":
 			morceaux[i] = nom + "=REDACTED"
 		case m != "":
 			morceaux[i] = "REDACTED"

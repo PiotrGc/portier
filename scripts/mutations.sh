@@ -165,6 +165,8 @@ muter "cible refusée pas notée" internal/http1/tete.go 'return r, &Erreur{400,
 P=.
 F=journal.go
 muter "valeurs de l'adresse visibles" $F 'morceaux[i] = nom + "=REDACTED"' '_ = nom' $P
+muter "jeton fini par = visible" $F 'strings.Trim(valeur, "=") != ""' 'strings.Trim(valeur, "=") != "x"' $P
+muter "long jeton pris pour un nom" $F 'nomDeChamp.MatchString(nom)' 'nom != ""' $P
 muter "morceau sans égal visible" $F 'morceaux[i] = "REDACTED"' 'morceaux[i] = m' $P
 muter "ligne énorme" $F 's[:min(len(s), maxTexte)]' 's' $P
 muter "octets non UTF-8 gardés" $F 'strings.ToValidUTF8(s[:min(len(s), maxTexte)], "\uFFFD")' 's[:min(len(s), maxTexte)]' $P

@@ -36,14 +36,15 @@ func TestLigneDuJournal(t *testing.T) {
 
 func TestAucunSecretDansLeJournal(t *testing.T) {
 	const s = "S3CRET"
-	for _, cible := range []string{"/?auth=" + s, "/?a=1&token=" + s + "&b", "/?" + s, "/?a&" + s, "/?a=b=" + s, "/?a=?" + s, "/?a;t=" + s} {
+	for _, cible := range []string{"/?auth=" + s, "/?a=1&token=" + s + "&b", "/?" + s, "/?a&" + s, "/?a=b=" + s, "/?a=?" + s, "/?a;t=" + s,
+		"/?" + s + "=", "/?" + s + "==", "/?a=1&" + s + "=", "/?" + strings.Repeat(s, 6) + "=x", "/?" + s + "+/=x"} {
 		ligne, err := formater(acces(cible, http1.Entete{Nom: "Cookie", Valeur: s}, http1.Entete{Nom: "Authorization", Valeur: s},
 			http1.Entete{Nom: "X-Api-Key", Valeur: s}, http1.Entete{Nom: "Referer", Valeur: s}))
 		if err != nil || strings.Contains(string(ligne), s) {
 			t.Errorf("%s : %s %v", cible, ligne, err)
 		}
 	}
-	if m := masquer("/a?b=1&&c&d="); m != "/a?b=REDACTED&&REDACTED&d=REDACTED" {
+	if m := masquer("/a?b=1&&c&d="); m != "/a?b=REDACTED&&REDACTED&REDACTED" {
 		t.Errorf("%s", m)
 	}
 }
