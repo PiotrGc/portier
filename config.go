@@ -18,11 +18,12 @@ import (
 
 // fichier et siteJSON : la forme exacte du JSON. Une valeur absente vaut zéro, donc la valeur normale.
 type fichier struct {
-	Ecouter   string              `json:"ecouter"`
-	Voisins   []string            `json:"voisins"`
-	Journal   string              `json:"journal"`
-	Metriques string              `json:"metriques"`
-	Sites     map[string]siteJSON `json:"sites"`
+	Ecouter     string              `json:"ecouter"`
+	ReseauPrive bool                `json:"reseau_prive"`
+	Voisins     []string            `json:"voisins"`
+	Journal     string              `json:"journal"`
+	Metriques   string              `json:"metriques"`
+	Sites       map[string]siteJSON `json:"sites"`
 }
 
 type siteJSON struct {
@@ -31,6 +32,7 @@ type siteJSON struct {
 	SimultaneesMax int                 `json:"simultanees_max"`
 	AttenteS       int                 `json:"attente_s"`
 	SilenceS       int                 `json:"silence_s"`
+	Sante          string              `json:"sante"`
 	SansCookies    []string            `json:"sans_cookies"`
 	SansBasic      bool                `json:"sans_basic"`
 	Chemins        map[string]siteJSON `json:"chemins"`
@@ -52,6 +54,7 @@ var (
 	// debutDeChemin accepte « /grafana/ » et « /a/b-c/ » ; refuse « /grafana » (il prendrait aussi « /grafanax »),
 	// « / » (c'est le site lui-même), « //a/ » et « /../ ».
 	debutDeChemin = regexp.MustCompile(`^/([A-Za-z0-9_-]+/)+$`)
+	pageDeSante   = regexp.MustCompile(`^/[A-Za-z0-9_./-]*$`)
 	nomDeCookie   = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 )
 
@@ -63,11 +66,11 @@ func lireConfig(r io.Reader) (reglages, error) {
 	if err := json.UnmarshalRead(r, &f, json.RejectUnknownMembers(true)); err != nil {
 		return reglages{}, err
 	}
-	if !deCePC(f.Ecouter) {
-		return reglages{}, fmt.Errorf("ecouter : seulement une adresse de ce PC, comme 127.0.0.1:8080")
+	if !ecouteSure(f.Ecouter, f.ReseauPrive) {
+		return reglages{}, fmt.Errorf("ecouter : une adresse de ce PC, comme 127.0.0.1:8080, ou privée avec reseau_prive ; jamais partout")
 	}
-	if f.Metriques != "" && (!deCePC(f.Metriques) || f.Metriques == f.Ecouter) {
-		return reglages{}, fmt.Errorf("metriques : une autre adresse de ce PC, comme 127.0.0.1:9180")
+	if f.Metriques != "" && (!ecouteSure(f.Metriques, f.ReseauPrive) || f.Metriques == f.Ecouter) {
+		return reglages{}, fmt.Errorf("metriques : une autre adresse, avec les mêmes règles que ecouter, comme 127.0.0.1:9180")
 	}
 	if len(f.Sites) == 0 {
 		return reglages{}, fmt.Errorf("sites : il en faut au moins un")
@@ -94,11 +97,16 @@ func lireConfig(r io.Reader) (reglages, error) {
 	return g, nil
 }
 
-// deCePC dit si une adresse n'est joignable que depuis ce PC. Une IP est exigée, jamais un nom : « localhost » dépend du
-// DNS et de /etc/hosts.
-func deCePC(adresse string) bool {
+// ecouteSure dit si portier peut écouter sur cette adresse : ce PC, ou une IP privée si prive est vrai. Dans un conteneur,
+// 127.0.0.1 n'est joignable que de l'intérieur : il faut l'IP fixe du conteneur. Jamais 0.0.0.0, qui ouvrirait à tous les
+// réseaux du conteneur à la fois. Une IP est exigée, jamais un nom : il dépendrait du DNS.
+func ecouteSure(adresse string, prive bool) bool {
 	a, err := netip.ParseAddrPort(adresse)
-	return err == nil && a.Addr().IsLoopback()
+	if err != nil {
+		return false
+	}
+	ip := a.Addr().Unmap()
+	return ip.IsLoopback() || prive && ip.IsPrivate()
 }
 
 // lireSite vérifie un site, ou un chemin d'un site (nom vaut alors « site/chemin/ », pour le message d'erreur).
@@ -129,6 +137,9 @@ func lireSite(nom string, s siteJSON, ecouter string) (relais.Site, error) {
 			return relais.Site{}, fmt.Errorf("%s, %s : entre 1 et %d", nom, x.cle, x.max)
 		}
 	}
+	if s.Sante != "" && !pageDeSante.MatchString(s.Sante) {
+		return relais.Site{}, fmt.Errorf("%s, sante : un chemin simple, comme /api/health", nom)
+	}
 	for _, c := range s.SansCookies {
 		if !nomDeCookie.MatchString(c) {
 			return relais.Site{}, fmt.Errorf("%s, sans_cookies : %q n'est pas un nom de cookie", nom, c)
@@ -137,7 +148,7 @@ func lireSite(nom string, s siteJSON, ecouter string) (relais.Site, error) {
 	site := relais.Site{
 		Vers: s.Vers, CorpsMax: int64(s.CorpsMaxKo) << 10, Simultanees: s.SimultaneesMax,
 		Attente: time.Duration(s.AttenteS) * time.Second, Silence: time.Duration(s.SilenceS) * time.Second,
-		SansCookies: s.SansCookies, SansBasic: s.SansBasic,
+		Sante: s.Sante, SansCookies: s.SansCookies, SansBasic: s.SansBasic,
 	}
 	for debut, sous := range s.Chemins {
 		if !debutDeChemin.MatchString(debut) {

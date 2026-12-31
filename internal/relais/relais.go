@@ -31,11 +31,12 @@ type delais struct {
 	pause     time.Duration // client qui s'arrête au milieu, ou qui ne lit plus
 	connexion time.Duration // service à joindre, et place à attendre quand son site est plein
 	arret     time.Duration // requêtes en cours quand portier s'arrête
+	sante     time.Duration // entre deux contrôles de santé d'un service
 }
 
 var delaisNormaux = delais{
 	inactif: 60 * time.Second, tete: 10 * time.Second, corps: 5 * time.Minute, pause: 30 * time.Second,
-	connexion: 2 * time.Second, arret: 10 * time.Second,
+	connexion: 2 * time.Second, arret: 10 * time.Second, sante: 10 * time.Second,
 }
 
 // maxClients : clients en même temps, tous sites confondus ; les suivants attendent dans la file du système.
@@ -49,6 +50,7 @@ type Site struct {
 	Attente     time.Duration // pour commencer à répondre, une fois la requête reçue
 	Silence     time.Duration // pause permise au milieu de la réponse
 
+	Sante       string          // page demandée par le contrôle de santé ; vide : une simple connexion
 	SansCookies []string        // cookies d'un autre site du même nom, jamais transmis à ce service
 	SansBasic   bool            // ne pas transmettre le mot de passe du navigateur (« Authorization: Basic … »)
 	Chemins     map[string]Site // d'autres services, selon le début du chemin (« /grafana/ »)
@@ -93,6 +95,9 @@ func (r *Relais) Servir(ctx context.Context, l net.Listener) error {
 	// Un canal à places limitées sert de compteur : y écrire prend une place, y lire la rend.
 	places := make(chan struct{}, r.places)
 	var enCours sync.WaitGroup
+	if r.delais.sante > 0 { // zéro dans les tests, qui comptent les connexions reçues par le service
+		r.tous(func(s site) { go r.surveiller(ctx, s) }) // s'arrêtent avec ctx
+	}
 	for ctx.Err() == nil {
 		select {
 		case places <- struct{}{}:

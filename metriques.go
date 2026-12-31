@@ -36,12 +36,13 @@ type metriques struct {
 	mu      sync.Mutex
 	sites   map[string]*compteur
 	perdues func() int64
+	debout  func() map[string]bool
 }
 
 // nouvellesMetriques crée tous les compteurs à 0 : Prometheus mesure une hausse, et un compteur qui apparaîtrait
 // directement à 1 n'en montrerait aucune.
-func nouvellesMetriques(sites map[string]relais.Site, perdues func() int64) *metriques {
-	m := &metriques{sites: map[string]*compteur{"": {}}, perdues: perdues}
+func nouvellesMetriques(sites map[string]relais.Site, perdues func() int64, debout func() map[string]bool) *metriques {
+	m := &metriques{sites: map[string]*compteur{"": {}}, perdues: perdues, debout: debout}
 	for nom, s := range sites {
 		m.sites[nom] = &compteur{}
 		for debut := range s.Chemins {
@@ -106,6 +107,16 @@ func (m *metriques) ecrire(w io.Writer) {
 		fmt.Fprintf(w, "portier_requete_seconds_bucket{site=%q,le=\"+Inf\"} %d\n", nom, cumul)
 		fmt.Fprintf(w, "portier_requete_seconds_sum{site=%q} %g\nportier_requete_seconds_count{site=%q} %d\n", nom, c.somme, nom, cumul)
 	})
+
+	entete("portier_service_debout", "gauge", "1 si le dernier contrôle de santé du service a réussi.")
+	etats := m.debout()
+	for _, nom := range slices.Sorted(maps.Keys(etats)) {
+		debout := 0
+		if etats[nom] {
+			debout = 1
+		}
+		fmt.Fprintf(w, "portier_service_debout{site=%q} %d\n", nom, debout)
+	}
 
 	entete("portier_journal_lignes_perdues_total", "counter", "Lignes du journal pas écrites (disque plein, par exemple).")
 	fmt.Fprintf(w, "portier_journal_lignes_perdues_total %d\n", m.perdues())

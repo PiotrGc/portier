@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // site ajoute à Site le compteur de ses requêtes en cours, et ses chemins du plus long au plus court.
@@ -19,6 +20,7 @@ type site struct {
 	Site
 	nom     string // « notes.localhost » ou « notes.localhost/grafana/ », pour les métriques
 	places  chan struct{}
+	debout  *atomic.Bool // résultat du dernier contrôle de santé ; un pointeur, car site est copié
 	chemins []chemin
 }
 
@@ -28,7 +30,7 @@ type chemin struct {
 }
 
 func nouveauSite(nom string, s Site) site {
-	n := site{Site: s, nom: nom, places: make(chan struct{}, s.Simultanees)}
+	n := site{Site: s, nom: nom, places: make(chan struct{}, s.Simultanees), debout: new(atomic.Bool)}
 	for debut, sous := range s.Chemins {
 		n.chemins = append(n.chemins, chemin{debut, nouveauSite(nom+debut, sous)})
 	}

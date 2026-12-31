@@ -22,7 +22,7 @@ func TestExemple(t *testing.T) {
 	normal := relais.Site{Vers: "127.0.0.1:9000", CorpsMax: 10 << 20, Simultanees: 64, Attente: 30 * time.Second, Silence: time.Minute,
 		SansCookies: []string{"__Host-session"}}
 	grafana := normal // le cookie retiré du site l'est aussi du chemin
-	grafana.Vers, grafana.SansBasic = "127.0.0.1:9002", true
+	grafana.Vers, grafana.SansBasic, grafana.Sante = "127.0.0.1:9002", true, "/api/health"
 	normal.Chemins = map[string]relais.Site{"/grafana/": grafana}
 	regle := relais.Site{Vers: "127.0.0.1:9001", CorpsMax: 64 << 10, Simultanees: 8, Attente: 5 * time.Second, Silence: time.Hour}
 	voulu := reglages{"127.0.0.1:8080", "acces.log", "127.0.0.1:9180", []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
@@ -39,6 +39,23 @@ func TestSecretsRetiresSurLesChemins(t *testing.T) {
 	x := g.sites["a.test"].Chemins["/x/"]
 	if err != nil || !x.SansBasic || strings.Join(x.SansCookies, " ") != "t s" {
 		t.Errorf("%+v, %v", x, err)
+	}
+}
+
+// Une IP privée est acceptée seulement si on l'a demandé, et « partout » jamais.
+func TestEcouteSure(t *testing.T) {
+	for _, c := range []struct {
+		adresse     string
+		seul, prive bool
+	}{
+		{"127.0.0.1:80", true, true}, {"[::1]:80", true, true},
+		{"10.1.2.3:80", false, true}, {"172.16.0.1:80", false, true}, {"192.168.1.2:80", false, true}, {"[::ffff:10.0.0.1]:80", false, true},
+		{"0.0.0.0:80", false, false}, {"[::]:80", false, false}, {":80", false, false}, {"192.0.2.1:80", false, false},
+		{"[2001:db8::1]:80", false, false}, {"169.254.1.1:80", false, false}, {"localhost:80", false, false}, {"10.1.2.3", false, false},
+	} {
+		if ecouteSure(c.adresse, false) != c.seul || ecouteSure(c.adresse, true) != c.prive {
+			t.Errorf("%s : %v sans l'option, %v avec", c.adresse, ecouteSure(c.adresse, false), ecouteSure(c.adresse, true))
+		}
 	}
 }
 
@@ -60,6 +77,11 @@ func TestConfigRefusee(t *testing.T) {
 		{ici + `"sites": {"a.test:http": {"vers": "127.0.0.1:1"}}}`, "minuscules"},
 		{ici + `"sites": {"": {"vers": "127.0.0.1:1"}}}`, "minuscules"},
 		{site(``), "vers"},
+		{`{"ecouter": "0.0.0.0:8080", "reseau_prive": true, "sites": {}}`, "ecouter"},
+		{`{"ecouter": "10.0.0.2:8080", "sites": {}}`, "ecouter"},
+		{`{"ecouter": "10.0.0.2:8080", "reseau_prive": true, "metriques": "0.0.0.0:9180", "sites": {}}`, "metriques"},
+		{site(`"vers": "127.0.0.1:1", "sante": "sante"`), "sante"},
+		{site(`"vers": "127.0.0.1:1", "sante": "/x HTTP/1.1"`), "sante"},
 		{ici + `"voisins": ["10.0.0.0/8"], "sites": {"a.test": {"vers": "127.0.0.1:1"}}}`, "voisins"},
 		{ici + `"metriques": "0.0.0.0:9180", "sites": {}}`, "metriques"},
 		{ici + `"metriques": "127.0.0.1:8080", "sites": {}}`, "metriques"},

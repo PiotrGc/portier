@@ -8,7 +8,7 @@
       "vers": "127.0.0.1:9000",
       "sans_cookies": ["__Host-session"],
       "chemins": {
-        "/grafana/": { "vers": "127.0.0.1:9002", "sans_basic": true }
+        "/grafana/": { "vers": "127.0.0.1:9002", "sans_basic": true, "sante": "/api/health" }
       }
     },
     "alertes.localhost": {

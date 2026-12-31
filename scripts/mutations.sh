@@ -88,7 +88,7 @@ muter "cause envoyée au client" $F 'return r.repondre(c, a, code)' 'return r.re
 muter "Expect inconnu accepté" $F 'return r.refuser(c, a, 417,' '_ = append([]any{}, 417,' $P
 muter "clients sans limite" $F 'make(chan struct{}, r.places)' 'make(chan struct{}, 100*r.places)' $P
 muter "client inactif retarde l'arrêt" $F 'annuler := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })' 'annuler := func() {}' $P
-muter "écoute sur tout le réseau" config.go 'a.Addr().IsLoopback()' 'a.IsValid()' .
+muter "écoute sur tout le réseau" config.go 'ip.IsLoopback() ||' 'ip.IsValid() ||' .
 
 # ---------- V0.1 : plusieurs services ----------
 partie=V0.1
@@ -180,7 +180,23 @@ F=metriques.go
 muter "code inventé fait paniquer" $F 'min(a.Code/100, 5)' 'a.Code/100' $P
 muter "paniers pas cumulés" $F 'cumul += c.paniers[i]' 'cumul = c.paniers[i]' $P
 muter "chemin sans compteur" $F 'm.sites[nom+debut] = &compteur{}' '_ = debut' $P
-muter "métriques ouvertes au réseau" config.go '(!deCePC(f.Metriques) || f.Metriques == f.Ecouter)' 'f.Metriques == f.Ecouter' $P
+muter "métriques ouvertes au réseau" config.go '(!ecouteSure(f.Metriques, f.ReseauPrive) || f.Metriques == f.Ecouter)' 'f.Metriques == f.Ecouter' $P
+
+# ---------- V0.4 : conteneur et santé ----------
+partie=V0.4
+P=.
+F=config.go
+muter "IP privée sans l'option" $F 'prive && ip.IsPrivate()' 'ip.IsPrivate()' $P
+muter "partout avec l'option" $F 'prive && ip.IsPrivate()' 'prive' $P
+muter "page de santé pas vérifiée" $F 's.Sante != "" && !pageDeSante.MatchString(s.Sante)' 'false' $P
+P=./internal/relais/
+F=internal/relais/sante.go
+muter "service en erreur noté debout" $F 'rep.Code > 399' 'rep.Code > 599' $P
+muter "santé sans délai" $F 'c.SetDeadline(time.Now().Add(delai))' '' $P
+muter "page de santé jamais demandée" $F '|| s.Sante == ""' '|| true' $P
+muter "état jamais mis à jour" $F 's.debout.Swap(err == nil)' 's.debout.Swap(true)' $P
+muter "chemins pas surveillés" $F 'f(c.site)' '_ = c' $P
+muter "un seul contrôle" $F 'case <-time.After(r.delais.sante):' 'case <-time.After(time.Hour):' $P
 
 wait
 cat "$dossier"/*.verdict

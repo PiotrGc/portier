@@ -118,7 +118,8 @@ func TestJournalEnPanne(t *testing.T) {
 }
 
 func TestMetriques(t *testing.T) {
-	m := nouvellesMetriques(map[string]relais.Site{"a.test": {Chemins: map[string]relais.Site{"/x/": {}}}}, func() int64 { return 3 })
+	m := nouvellesMetriques(map[string]relais.Site{"a.test": {Chemins: map[string]relais.Site{"/x/": {}}}}, func() int64 { return 3 },
+		func() map[string]bool { return map[string]bool{"a.test": true, "a.test/x/": false} })
 	m.compter(acces("/?jeton"))
 	lent := acces("/")
 	lent.Code, lent.Duree, lent.Taille = 777, time.Minute, 30
@@ -142,6 +143,8 @@ func TestMetriques(t *testing.T) {
 		`portier_requete_seconds_bucket{site="a.test",le="+Inf"} 2`,
 		`portier_requete_seconds_sum{site="a.test"} 60.0015`,
 		`portier_requete_seconds_count{site="a.test"} 2`,
+		`portier_service_debout{site="a.test"} 1`,
+		`portier_service_debout{site="a.test/x/"} 0`,
 		`portier_journal_lignes_perdues_total 3`,
 	} {
 		if !strings.Contains(page, "\n"+ligne+"\n") {

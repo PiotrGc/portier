@@ -16,7 +16,7 @@ import (
 )
 
 // version est affichée par « portier -version ». Elle suit les versions du plan (V0.1 → 0.1.0).
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	voir := flag.Bool("version", false, "affiche la version et quitte")
@@ -60,7 +60,7 @@ func lancer(chemin string) error {
 			return err
 		}
 	}
-	m := nouvellesMetriques(g.sites, j.perdues.Load)
+	m := nouvellesMetriques(g.sites, j.perdues.Load, r.Debout)
 	r.Noter = func(a relais.Acces) {
 		m.compter(a)
 		if g.journal != "" {

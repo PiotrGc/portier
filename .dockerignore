@@ -1,0 +1,11 @@
+# Ce que « docker build » n'envoie pas au moteur : rien de tout ça ne sert à compiler. Un journal est privé : il n'entre
+# jamais dans une image.
+.git
+.github
+/portier
+exemples
+scripts
+*.log
+*.log.*
+Dockerfile
+.dockerignore
