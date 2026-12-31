@@ -19,7 +19,7 @@ echecs=0
 verifier() {
   if [ "$2" = "0" ]; then echo "OK     $1"; else echo "ÉCHEC  $1"; echecs=$((echecs + 1)); fi
 }
-nettoyer() { docker rm -f "$nom" "$nom-service" >/dev/null 2>&1; docker network rm "$nom" >/dev/null 2>&1; }
+nettoyer() { docker rm -fv "$nom" "$nom-service" >/dev/null 2>&1; docker network rm "$nom" >/dev/null 2>&1; }
 trap nettoyer EXIT
 nettoyer
 tmp=$(mktemp -d) || exit 1 # quelques Ko, laissés dans /tmp
